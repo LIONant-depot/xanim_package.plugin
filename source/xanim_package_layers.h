@@ -303,12 +303,14 @@ namespace xanim_package_layers
                 for (const auto& T : P.m_Ik) { const int p = Parents[T.m_Bone], g = p >= 0 ? Parents[p] : -1; if (g >= 0) Limbs.push_back({ g, p, T.m_Bone }); }
                 const auto Limits = P.m_pDesc->m_bBoneLimits ? ManifestLimits(Manifest) : std::vector<xanimation::joint_limit>{};
                 Solver.Setup(Parents, Limits, {}, Limbs);     // the skeleton's limits (C59): none when its JointLimits are Off or the layer's BoneLimits is off
+                std::vector<std::uint8_t> Ex(std::size_t(nSkel), 0);      // R203: the skeleton's Exclude from IK (its manifest, by bone name)
+                for (int s = 0; s < nSkel && s < int(Manifest.m_Bones.size()); ++s) Ex[std::size_t(s)] = std::ranges::find(Manifest.m_IKExclude, Manifest.m_Bones[std::size_t(s)].m_Name) != Manifest.m_IKExclude.end();
                 std::vector<std::uint8_t> W; std::vector<xanimation::ik_task> Tasks; std::vector<xanimation::ik_task_report> Rep;
                 xanimation::pose Solved;
                 for (int f = 0; f < nFrames; ++f)
                 {
                     for (int s = 0; s < nSkel; ++s) Pose.set(s, Out[static_cast<std::size_t>(f) * nSkel + s]);
-                    if (!xanimation::SolveIkFrame(Solver, Parents, P.m_Ik, ToTick(double(f) / FPS), P.m_pDesc->m_bSmooth, Sampling.m_Falloff, Pose, W, Tasks, Rep, Solved)) continue;
+                    if (!xanimation::SolveIkFrame(Solver, Parents, P.m_Ik, ToTick(double(f) / FPS), P.m_pDesc->m_bSmooth, Sampling.m_Falloff, Pose, W, Tasks, Rep, Solved, Ex)) continue;
                     for (int s = 0; s < nSkel; ++s) if (W[s]) { ++P.m_Written; Out[static_cast<std::size_t>(f) * nSkel + s] = Solved.get(s); }
                 }
             }
