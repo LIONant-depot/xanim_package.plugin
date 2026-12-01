@@ -522,7 +522,7 @@ namespace xanim_package_compiler
                             RestP.m_Position[b] = ResolvedBones[b].m_RestPosition; RestP.m_Scale[b] = ResolvedBones[b].m_RestScale;
                             RestP.m_Rotation[b] = xmath::fquat(ResolvedBones[b].m_RestRotX, ResolvedBones[b].m_RestRotY, ResolvedBones[b].m_RestRotZ, ResolvedBones[b].m_RestRotW).NormalizeSafeCopy();
                         }
-                        const auto Roles = xanimation::BodyRoles(xanimation::skeleton_view{ Par }, Names, RestP);
+                        const auto Roles = xskeleton_desc::ManifestRoles(Manifest, xanimation::skeleton_view{ Par }, Names, RestP);      // (the skeleton's compiled roles: its limbs)
                         for (int b = 0; b < nSkelBones && iHips < 0; ++b) if (Roles[b] == std::uint8_t(xanimation::bone_slot::HIPS)) iHips = b;
                         if (iHips >= 0)
                         {
@@ -587,7 +587,7 @@ namespace xanim_package_compiler
                     RestP.m_Rotation[b] = xmath::fquat(ResolvedBones[b].m_RestRotX, ResolvedBones[b].m_RestRotY, ResolvedBones[b].m_RestRotZ, ResolvedBones[b].m_RestRotW).NormalizeSafeCopy();
                 }
                 const xanimation::skeleton_view SV{ Par };
-                const auto Roles = xanimation::BodyRoles(SV, Names, RestP);
+                const auto Roles = xskeleton_desc::ManifestRoles(Manifest, SV, Names, RestP);      // (the skeleton's compiled roles: its limbs)
                 const auto Rig = xanimation::FindWarpRig(SV, Roles);
                 if (Rig.valid() && Rig.m_Legs.size() >= 2)
                 {
@@ -686,7 +686,7 @@ namespace xanim_package_compiler
                     RestP.m_Rotation[b] = xmath::fquat(ResolvedBones[b].m_RestRotX, ResolvedBones[b].m_RestRotY, ResolvedBones[b].m_RestRotZ, ResolvedBones[b].m_RestRotW).NormalizeSafeCopy();
                 }
                 const xanimation::skeleton_view SV{ Par };
-                const auto Roles = xanimation::BodyRoles(SV, Names, RestP);
+                const auto Roles = xskeleton_desc::ManifestRoles(Manifest, SV, Names, RestP);      // (the skeleton's compiled roles: its limbs)
                 const auto Rig = xanimation::FindWarpRig(SV, Roles);
                 const std::size_t RB = Out.m_iFirstRootMotion;
                 const bool bRM = AllRootMotion.size() >= RB + static_cast<std::size_t>(OutFrames), bRT = m_RootTurn.size() >= RB + static_cast<std::size_t>(OutFrames);
@@ -1178,8 +1178,8 @@ namespace xanim_package_compiler
                 Rest.set(b, xmath::transform3{ .m_Scale = Bones[b].m_RestScale, .m_Rotation = xmath::fquat(Bones[b].m_RestRotX, Bones[b].m_RestRotY, Bones[b].m_RestRotZ, Bones[b].m_RestRotW), .m_Position = Bones[b].m_RestPosition });
             }
             const xanimation::skeleton_view SV{ std::span<const std::int32_t>(Parents) };
-            const auto Roles = xanimation::BodyRoles(SV, Names, Rest);
-            const auto Rig = xanimation::FindWarpRig(SV, Roles, &Rest);
+            const auto Roles = xskeleton_desc::ManifestRoles(Manifest, SV, Names, Rest);      // (the skeleton's compiled roles: its limbs)
+            const auto Rig = xskeleton_desc::ManifestRig(SV, Roles, Rest);
             if (!Rig.valid()) return;                                   // (no legs: nothing to plant or measure)
             std::vector<xmath::fquat> R; std::vector<xmath::fvec3> P;
             xanimation::details::WorldRP(SV, Rest, R, P);
