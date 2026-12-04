@@ -1072,6 +1072,35 @@ namespace xanim_package_compiler
             else LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}' does not animate the source skeleton's root: the skeleton's corrections were not applied", Raw.m_Anim.m_Name));
 
             auto Baked = xanimation::BakeFrames(Ctx.m_Retargeter, xanimation::clip_view{ Frames, nSrc, nFrames, Raw.m_Anim.m_FPS, false }, nDst);
+            // GROUND (2026-12-04, the traversal pack on the xLION Humanoid: hip heights matched to 0.95 but the feet came out 7 mm over the floor - the two
+            // rigs' ankles sit at different heights over the sole): the clip's lowest foot over all its frames is put at the destination rest's lowest foot,
+            // by moving the destination root (all frames, the same amount). A clip that never touches down is left alone (more than a fifth of the hip height off).
+            // XLION_RETARGET_GROUND=0: off
+            if (const char* e = std::getenv("XLION_RETARGET_GROUND"); !(e && *e == '0') && nFrames > 0)
+            {
+                const auto& Dk0 = Ctx.m_Mapping.m_Destination; std::vector<xmath::fquat> Rr0; std::vector<xmath::fvec3> DRest0;
+                xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, Ctx.m_Mapping.m_DestinationCalibration, Rr0, DRest0);
+                std::vector<int> Feet; for (const auto& Row : Ctx.m_Mapping.m_Auto.m_Rows) if (Row.m_Slot == xanimation::bone_slot::FOOT && Row.m_Side != xanimation::bone_side::NONE) Feet.push_back(Row.m_Target);
+                int iDRoot = -1; for (int d = 0; d < nDst; ++d) if (Dk0.m_Parent[std::size_t(d)] < 0) { iDRoot = d; break; }
+                const int HD0 = Ctx.m_Mapping.m_Auto.m_Map.m_TgtHips;
+                if (Feet.size() >= 2 && iDRoot >= 0 && HD0 >= 0)
+                {
+                    float RestLow = 1e30f; for (const int F : Feet) RestLow = std::min(RestLow, DRest0[std::size_t(F)].m_Y);
+                    float Low = 1e30f;
+                    for (int f = 0; f < nFrames; ++f)
+                    {
+                        xanimation::pose P; P.resize(nDst); for (int d = 0; d < nDst; ++d) P.set(d, Baked[static_cast<std::size_t>(f) * nDst + d]);
+                        std::vector<xmath::fquat> R; std::vector<xmath::fvec3> W; xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, P, R, W);
+                        for (const int F : Feet) Low = std::min(Low, W[std::size_t(F)].m_Y);
+                    }
+                    const float Off = Low - RestLow, Hd0 = xanimation::details::HipHeight(DRest0, HD0);
+                    if (std::fabs(Off) > 1e-4f * Hd0 && std::fabs(Off) < 0.2f * Hd0)
+                    {
+                        for (int f = 0; f < nFrames; ++f) Baked[static_cast<std::size_t>(f) * nDst + iDRoot].m_Position.m_Y -= Off;
+                        LogMessage(xresource_pipeline::msg_type::INFO, std::format("Retarget ground [{}]: the lowest foot was {:.4f} over the rest's ({:.2f}% of the hip height): the root moved down by it", Raw.m_Anim.m_Name, Off, 100.0f * Off / std::max(Hd0, 1e-9f)));
+                    }
+                }
+            }
 
             // a numeric look at the result (the log is how a retarget is judged without eyes): the hands and feet, relative to the hips and in hip heights, for the source
             // (in its skeleton space) and the destination (baked), on a few frames. A transfer that works gives the two nearly the same numbers.
