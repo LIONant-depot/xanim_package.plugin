@@ -26,6 +26,7 @@ namespace xanim_package_desc
     { xproperty::settings::enum_item("None",    xanim_package::root_motion_mode::NONE)
     , xproperty::settings::enum_item("XZ Only", xanim_package::root_motion_mode::XZ_ONLY)
     , xproperty::settings::enum_item("XYZ",     xanim_package::root_motion_mode::XYZ)
+    , xproperty::settings::enum_item("Turn only", xanim_package::root_motion_mode::TURN_ONLY)
     };
 
     // Where an import source's animations come from (Tomas 2026-11-15). Each entry of the package's input list says which:

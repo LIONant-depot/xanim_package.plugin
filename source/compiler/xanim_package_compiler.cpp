@@ -492,7 +492,11 @@ namespace xanim_package_compiler
                         auto& RootKey = AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + iSkelRoot];
                         xmath::fvec3 Delta = RootKey.m_Position - Frame0Pos;
 
-                        if (RootMotion == xanim_package::root_motion_mode::XZ_ONLY)
+                        if (RootMotion == xanim_package::root_motion_mode::TURN_ONLY)
+                        {
+                            AllRootMotion[RootMotionBase + f] = xmath::fvec3(0.f, 0.f, 0.f);     // (no travel: the pose keeps its own sway; only the turn below)
+                        }
+                        else if (RootMotion == xanim_package::root_motion_mode::XZ_ONLY)
                         {
                             AllRootMotion[RootMotionBase + f] = xmath::fvec3(Delta.m_X, 0.f, Delta.m_Z);
                             RootKey.m_Position.m_X = Frame0Pos.m_X;
@@ -513,7 +517,7 @@ namespace xanim_package_compiler
                     float RootTravel = 0;
                     for (int f = 0; f < OutFrames; ++f) RootTravel = std::max(RootTravel, AllRootMotion[RootMotionBase + f].Length());
                     int iHips = -1;
-                    if (RootTravel < 1e-3f && OutFrames > 1)
+                    if (RootTravel < 1e-3f && OutFrames > 1 && RootMotion != xanim_package::root_motion_mode::TURN_ONLY)
                     {
                         std::vector<std::string_view> Names(static_cast<std::size_t>(nSkelBones)); std::vector<std::int32_t> Par(static_cast<std::size_t>(nSkelBones)); xanimation::pose RestP; RestP.resize(nSkelBones);
                         for (int b = 0; b < nSkelBones; ++b)

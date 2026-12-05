@@ -10,7 +10,7 @@
 
 namespace xanim_package
 {
-    enum class root_motion_mode : std::uint8_t { NONE, XZ_ONLY, XYZ };
+    enum class root_motion_mode : std::uint8_t { NONE, XZ_ONLY, XYZ, TURN_ONLY };     // (TURN_ONLY: the root's yaw only, no travel - turn-in-place clips whose hips sway, record 209)
 
     // Plain per-clip header - deliberately owns NO pointers of its own (xserializer has no precedent
     // anywhere in this codebase for an array whose own elements each own further nested arrays; every
