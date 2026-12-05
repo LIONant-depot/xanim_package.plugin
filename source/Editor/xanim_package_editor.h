@@ -6330,6 +6330,13 @@ namespace xanim_package_editor
                 if (!m_OvPrevClip.empty()) PreviewOverlay(Skeleton, *pPackage);       // (KUX2: the runtime overlay slot, the same mix)
                 if (pClip->m_RootMotionMode != xanim_package::root_motion_mode::NONE)
                 {
+                    // (record 210, Tomas 2026-12-06 05:22 UTC+8 'the 180 never turns and the feet and general animation look broken': the compile moves the
+                    //  root's yaw out of the bones into the root-turn track; the preview played the travel but not the turn - a 180 stood facing forward
+                    //  while its feet stepped round. The turn is applied about the root's start, as the game does)
+                    const float Turn = xanimation::RootTurnAt(*pPackage, m_iSelectedClip, m_TimeSeconds);
+                    if (std::fabs(Turn) > 1e-5f)
+                    {   const xmath::fmat4 R(xmath::fvec3(1, 1, 1), xmath::fquat(xmath::fvec3(0, 1, 0), xmath::radian{ Turn }), xmath::fvec3(0, 0, 0));
+                        for (auto& W : m_PoseWorlds) W = R * W; }
                     const auto Offset = xgpu::tools::editors::ComputeRootMotionOffset(*pClip, pPackage->getClipRootMotion(m_iSelectedClip), m_TimeSeconds, m_LoopsElapsed);
                     xgpu::tools::editors::ApplyWorldOffset(m_PoseWorlds, Offset);
                 }
