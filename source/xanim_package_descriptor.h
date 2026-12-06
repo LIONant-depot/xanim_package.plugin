@@ -1,6 +1,7 @@
 #ifndef XANIM_PACKAGE_DESCRIPTOR_H
 #define XANIM_PACKAGE_DESCRIPTOR_H
 #pragma once
+#include <cwctype>
 
 #include "plugins/xskeleton.plugin/source/xskeleton_xgpu_rsc_loader.h"
 #include "plugins/xskeleton.plugin/source/xskeleton_bone_manifest.h"
@@ -512,6 +513,19 @@ namespace xanim_package_desc
         )
     };
     XPROPERTY_REG(import_source)
+
+    // A clip's stable id (what other resources reference it by): its source (the asset's path, or the source package) and its imported name.
+    // A rename keeps it; a re-import keeps it (the imported name is the match key). FNV-1a 64 over the UTF-16 path (lower case, backslashes) or the package id, 0x1F, the name.
+    inline std::uint64_t ClipId(const import_source& S, const clip& C) noexcept
+    {
+        std::uint64_t H = 1469598103934665603ull;
+        const auto Mix = [&](unsigned c) { H = (H ^ (c & 0xFFu)) * 1099511628211ull; };
+        if (!S.m_Path.empty()) for (wchar_t w : S.m_Path) { const wchar_t c = w == L'/' ? L'\\' : wchar_t(std::towlower(w)); Mix(unsigned(c)); Mix(unsigned(c) >> 8); }
+        else for (int b = 0; b < 8; ++b) Mix(unsigned(S.m_Package.m_Instance.m_Value >> (8 * b)));
+        Mix(0x1F);
+        for (unsigned char c : C.m_OriginalName) Mix(c);
+        return H ? H : 1;
+    }
 
     // Generating clips from text with NVIDIA Kimodo (the editor's Kimodo panel, through xkimodo.exe): the generated motion is on Kimodo's
     // SOMA 77-bone skeleton, so it needs a Retarget from that skeleton to this package's; an accepted clip is saved as a .bvh in Folder and
