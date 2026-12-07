@@ -79,7 +79,8 @@ namespace xanim_package_editor
         {
             switch (m_Kind)
             {
-            case kind::select_clip: m_hA = m_Parser.addOption("Source", "Import source index",       true, 1); m_hB = m_Parser.addOption("Clip", "Clip index in that source", true, 1); break;
+            case kind::select_clip: m_hA = m_Parser.addOption("Source", "Import source index",       false, 1); m_hB = m_Parser.addOption("Clip", "Clip index in that source", false, 1);
+                                    m_hC = m_Parser.addOption("Name", "The clip's name, instead of -Source and -Clip (another editor opening this one at a clip)", false, 1); break;
             case kind::seek:        m_hA = m_Parser.addOption("Time",   "Seconds from the clip start", true, 1); break;
             case kind::set_speed:   m_hA = m_Parser.addOption("Index",  "Playback speed step (0.25x .. 3x)", true, 1); break;
             case kind::interaction_accept:
@@ -474,7 +475,7 @@ namespace xanim_package_editor
 
         session(xresource::full_guid Guid, xresource_editor::library::guid LibraryGuid, xgpu::device* pDevice) noexcept
             : descriptor_editor("AnimPackage", Guid, LibraryGuid, pDevice)
-            , m_SelectClip(m_Undo, *this, playback_cmd::kind::select_clip, "SelectClip", "Selects a clip to preview. Usage: SelectClip -Source index -Clip index (see ListClips)")
+            , m_SelectClip(m_Undo, *this, playback_cmd::kind::select_clip, "SelectClip", "Selects a clip to preview. Usage: SelectClip -Source index -Clip index (see ListClips) | SelectClip -Name clipname")
             , m_Play      (m_Undo, *this, playback_cmd::kind::play,        "Play",       "Plays the selected clip. Usage: Play")
             , m_Pause     (m_Undo, *this, playback_cmd::kind::pause,       "Pause",      "Pauses the playback. Usage: Pause")
             , m_Seek      (m_Undo, *this, playback_cmd::kind::seek,        "Seek",       "Moves the playback to a time in seconds. Usage: Seek -Time seconds")
@@ -6074,6 +6075,15 @@ namespace xanim_package_editor
             return true;
         }
 
+        bool SelectDescriptorClipNamed(std::string_view Name) noexcept     // the first clip of that name in any import source
+        {
+            auto* pDesc = Desc(); if (!pDesc) return false;
+            for (int s = 0; s < int(pDesc->m_ImportSources.size()); ++s)
+                for (int c = 0; c < int(pDesc->m_ImportSources[s].m_Clips.size()); ++c)
+                    if (pDesc->m_ImportSources[s].m_Clips[c].m_Name == Name) return SelectDescriptorClip(s, c);
+            return false;
+        }
+
         const xanim_package::clip* SelectedClip() noexcept
         {
             auto* pPackage = Package();
@@ -6630,9 +6640,16 @@ namespace xanim_package_editor
         case kind::select_clip:
         {
             int iSource = -1, iClip = -1;
-            if (!xeditor::cmd_util::GetArg(m_Parser, m_hA, A) || !xeditor::cmd_util::GetArg(m_Parser, m_hB, B)
-             || std::from_chars(A.data(), A.data() + A.size(), iSource).ec != std::errc() || std::from_chars(B.data(), B.data() + B.size(), iClip).ec != std::errc()) return "SelectClip: bad arguments";
-            if (!S.SelectDescriptorClip(iSource, iClip)) return "SelectClip: no such clip";
+            if (xeditor::cmd_util::GetArg(m_Parser, m_hC, A))
+            {
+                if (!S.SelectDescriptorClipNamed(A)) return "SelectClip: no clip named " + A;
+            }
+            else
+            {
+                if (!xeditor::cmd_util::GetArg(m_Parser, m_hA, A) || !xeditor::cmd_util::GetArg(m_Parser, m_hB, B)
+                 || std::from_chars(A.data(), A.data() + A.size(), iSource).ec != std::errc() || std::from_chars(B.data(), B.data() + B.size(), iClip).ec != std::errc()) return "SelectClip: bad arguments";
+                if (!S.SelectDescriptorClip(iSource, iClip)) return "SelectClip: no such clip";
+            }
             return S.m_iSelectedClip >= 0 ? "SelectClip: selected" : "SelectClip: selected (it has no compiled clip to play: compile, or it is marked for delete)";
         }
         case kind::play:  if (!S.SelectedClip()) return "Play: no clip is selected"; S.StartPlaying();  return "Play: playing";
