@@ -842,8 +842,13 @@ namespace xanim_package_compiler
                         if (c == 0 && !Best.m_bMarginal) break;                  // (the artist's range passes: it is kept)
                     }
                     if (iBest < 0) Row("REFUSED", Why.empty() ? std::string("no full support-to-support cycle") : Why);
+                    // REFUSED, but its last frame IS its first (the seam's pose within the ALREADY VALID tolerance: an exported closed loop, the
+                    // repair refused for the velocity at the seam): the last frame is still the next pass's first and is dropped. Kept, the pose
+                    // stood still for a frame at every wrap (the duplicate played, then its twin at 0): the walk's pop at each pass in Lesson 5
+                    // (UAL Walk_Loop, seam 0.0 mm, 2026-12-19)
+                    if (iBest < 0 && Now.m_PosError < 0.006f * Now.m_H) Bake = 3;
                     if (iBest < 0)
-                        LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': Loop: REFUSED - seam {:.1f} mm / {:.0f} deg-per-s as cut, and no candidate passes:{} - it compiles as it is", CompiledName, Now.m_PosError * 1000.0f, Now.m_AngVelError, Why.empty() ? std::string(" no full support-to-support cycle (a stationary hold, or a foot that never lifts and replants)") : " " + Why));
+                        LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': Loop: REFUSED - seam {:.1f} mm / {:.0f} deg-per-s as cut, and no candidate passes:{} - it compiles as it is{}", CompiledName, Now.m_PosError * 1000.0f, Now.m_AngVelError, Why.empty() ? std::string(" no full support-to-support cycle (a stationary hold, or a foot that never lifts and replants)") : " " + Why, Now.m_PosError < 0.006f * Now.m_H ? " (its last frame, its first again, dropped)" : " (its last frame kept: it is not its first)"));
                     else
                     {
                         Bake = 2;
