@@ -35,6 +35,12 @@ namespace xanim_package_compiler
             bool           m_bInSkeletonSpace = false;     // the keys are already the package skeleton's own (retargeted: its Pre/PostTransform are not applied again)
             std::uint64_t  m_FromSkeleton = 0;             // a clip taken from another animation PACKAGE: that package's skeleton (its keys are in that skeleton's space already)
             bool           m_bPlanted = false;             // the Retarget's PlantFeet held its feet already (E58 does not plant again)
+            // the feet's support contacts as CleanUpRaw measured them (per leg: its foot bone and the intervals, in the raw clip's frames) - a clip
+            // without authored Footstep/Contact events gets them as its events: the foot lock's contact signal by default (2026-12-21: Lesson 5's
+            // clips had none, the lock fell back to the foot-speed test and held only 72 % of walking contact time)
+            struct auto_contacts { std::string m_Foot; std::vector<xanimation::contact_interval> m_C; };
+            std::vector<auto_contacts> m_AutoContacts;
+            float          m_ContactFps = 0;
         };
 
         // The Retarget of an import source: its descriptor read (which reads both skeletons' bone manifests), the mapping resolved and the retargeter made.
@@ -409,12 +415,14 @@ namespace xanim_package_compiler
             }
             // the clip's events (T5): composition ticks (the source's time) -> the compiled clip's seconds; what the trim cuts is dropped, an
             // interval is clipped to the clip; sorted by time (the runtime's crossing walk reads them in order)
-            if (pAllEvents && pOv)
+            if (pAllEvents && (pOv || !Raw.m_AutoContacts.empty()))      // (a clip with no override still gets its measured contacts)
             {
+                static const decltype(xanim_package_desc::clip::m_Events) NoEvents;
+                const auto& Authored = pOv ? pOv->m_Events : NoEvents;
                 Out.m_iFirstEvent = static_cast<std::uint32_t>(pAllEvents->size());
                 const double T0 = double(StartFrame) / FinalFPS, Len = double(OutFrames - 1) / FinalFPS;
                 std::vector<xanim_package::event> Ev;
-                for (const auto& E : pOv->m_Events)
+                for (const auto& E : Authored)
                 {
                     double A = double(E.m_Tick) / 6000.0 - T0, B = E.m_EndTick >= E.m_Tick ? double(E.m_EndTick) / 6000.0 - T0 : A;
                     if (B < 0 || A > Len + 1e-6) { LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': event '{}' is outside the trimmed clip: dropped", CompiledName, E.m_Name)); continue; }
@@ -429,7 +437,34 @@ namespace xanim_package_compiler
                     }
                     Ev.push_back(R);
                 }
-                if (!pOv->m_bMirrorable)      // (the clip's Mirrorable tick off: a "NoMirror" marker the runtime reads, as "NoMatch" - no format change)
+                // (no authored Footstep/Contact events: the measured contacts become them - FOOTSTEP where a foot lands, CONTACT for one already down
+                // at the clip's start, as the editor's DetectFootsteps writes them; the log says how many)
+                if (std::none_of(Authored.begin(), Authored.end(), [](const auto& E) { return E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT; })
+                    && !Raw.m_AutoContacts.empty() && Raw.m_ContactFps > 0)
+                {
+                    // (all legs or none: the runtime takes a clip with contact events at its word - a leg with no event in it would never lock, worse
+                    // than the foot-speed test it replaces; the detector misses a foot of some runs, 2026-12-21 Run_Forward/Run_Back)
+                    int nAuto = 0, nBare = 0; const std::size_t iEv0 = Ev.size();
+                    for (const auto& L : Raw.m_AutoContacts)
+                    {
+                        const int nBefore = nAuto;
+                        std::int16_t iBone = -1;
+                        for (int s = 0; s < static_cast<int>(ResolvedBones.size()); ++s) if (ResolvedBones[s].m_Name == L.m_Foot) { iBone = static_cast<std::int16_t>(s); break; }
+                        if (iBone < 0) { ++nBare; continue; }
+                        for (const auto& I : L.m_C)
+                        {
+                            double A = double(I.m_First) / Raw.m_ContactFps - T0, B = double(I.m_Last) / Raw.m_ContactFps - T0;
+                            if (B < 0 || A > Len + 1e-6) continue;
+                            A = std::clamp(A, 0.0, Len); B = std::clamp(B, A, Len);
+                            xanim_package::event R{}; R.m_NameHash = xstrtool::CRC32(L.m_Foot); R.m_Kind = I.m_First > 0 ? xanim_package::event_kind::FOOTSTEP : xanim_package::event_kind::CONTACT;
+                            R.m_Time = float(A); R.m_Duration = float(B - A); R.m_iBone = iBone; Ev.push_back(R); ++nAuto;
+                        }
+                        if (nAuto == nBefore) ++nBare;
+                    }
+                    if (nBare) { Ev.resize(iEv0); LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': foot contacts measured on only {} of its {} legs - no contact events added (the foot lock keeps its foot-speed test for it)", CompiledName, Raw.m_AutoContacts.size() - std::size_t(nBare), Raw.m_AutoContacts.size())); }
+                    else LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': {} foot contacts measured and added as its contact events (it has none authored)", CompiledName, nAuto));
+                }
+                if (pOv && !pOv->m_bMirrorable)      // (the clip's Mirrorable tick off: a "NoMirror" marker the runtime reads, as "NoMatch" - no format change)
                 { xanim_package::event R{}; R.m_NameHash = xstrtool::CRC32("NoMirror"); R.m_Kind = xanim_package::event_kind::MARKER; R.m_Time = 0; R.m_Duration = 0; R.m_iBone = -1; Ev.push_back(R); }
                 std::stable_sort(Ev.begin(), Ev.end(), [](const auto& a, const auto& b) { return a.m_Time < b.m_Time; });
                 Out.m_nEvents = static_cast<std::uint32_t>(Ev.size());
@@ -1214,6 +1249,7 @@ namespace xanim_package_compiler
             const xanimation::skeleton_view SV{ std::span<const std::int32_t>(Parents) };
             const auto Roles = xskeleton_desc::ManifestRoles(Manifest, SV, Names, Rest);      // (the skeleton's compiled roles: its limbs)
             const auto Rig = xskeleton_desc::ManifestRig(SV, Roles, Rest);
+            Raw.m_AutoContacts.clear();
             if (!Rig.valid()) return;                                   // (no legs: nothing to plant or measure)
             std::vector<xmath::fquat> R; std::vector<xmath::fvec3> P;
             xanimation::details::WorldRP(SV, Rest, R, P);
@@ -1227,13 +1263,37 @@ namespace xanim_package_compiler
             };
             const float Fps = static_cast<float>(std::max(1, Raw.m_Anim.m_FPS));
             bool bChanged = false;
+            // ROOT AGAINST FEET (2026-12-21): a travelling clip's planted feet move backward under the body at the body's speed; where the root
+            // travels faster or slower than its feet the clip skates whatever the engine does (UAL1 Sprint_Loop: root 8.25 m/s, feet ~5.6)
+            const auto Hp = Feet(Rig.m_Hips);
+            float RootDir[2] = { Hp.back().m_X - Hp.front().m_X, Hp.back().m_Z - Hp.front().m_Z };
+            const float RootDist = std::hypot(RootDir[0], RootDir[1]), Dur = float(nF - 1) / std::max(1.0f, static_cast<float>(Raw.m_Anim.m_FPS));
+            if (RootDist > 1e-4f) { RootDir[0] /= RootDist; RootDir[1] /= RootDist; }
+            double SlideAlong = 0, ContactT = 0;
             for (std::size_t l = 0; l < Rig.m_Legs.size(); ++l)
             {
                 const auto& Lg = Rig.m_Legs[l];
                 auto F = Feet(Lg.m_Foot);
                 const auto C = xanimation::FindContacts(F, Fps);
+                // (the contacts as EVENTS: FindContacts' speed is a central difference, so the frame a foot lands on still reads the last of its
+                // swing and the contact starts a frame late and ends a frame early - at 30 fps the lock took 0.05 s after touch-down and let go
+                // 0.02-0.08 s before lift-off (R2c, 2026-12-21). Here a STEP between two frames is planted when both are low and the foot moved
+                // slowly over it; a contact is a run of planted steps and owns the frames at both of its ends)
+                {
+                    const xanimation::contact_params Cfg{}; std::vector<xanimation::contact_interval> Ce;
+                    float Low = F[0].m_Y; for (const auto& V : F) Low = std::fmin(Low, V.m_Y);
+                    auto Planted = [&](int f) { const auto D = F[static_cast<std::size_t>(f) + 1] - F[static_cast<std::size_t>(f)]; return F[static_cast<std::size_t>(f)].m_Y - Low <= Cfg.m_MaxHeight && F[static_cast<std::size_t>(f) + 1].m_Y - Low <= Cfg.m_MaxHeight && std::sqrt(D.m_X * D.m_X + D.m_Y * D.m_Y + D.m_Z * D.m_Z) * Fps <= Cfg.m_MaxSpeed; };
+                    for (int f = 0, Start = -1; f < nF; ++f)
+                    {
+                        const bool b = f < nF - 1 && Planted(f);
+                        if (b && Start < 0) Start = f;
+                        if (!b && Start >= 0) { if (f - Start >= 2) Ce.push_back({ Start, f, 0.0f }); Start = -1; }
+                    }
+                    Raw.m_AutoContacts.push_back({ std::string(Names[static_cast<std::size_t>(Lg.m_Foot)]), Ce }); Raw.m_ContactFps = Fps;
+                }
                 auto Skate = [&](const std::vector<xmath::fvec3>& Q) { float T = 0; for (const auto& I : C) { float Path = 0; for (int f = I.m_First + 1; f <= I.m_Last; ++f) Path += std::hypot(Q[f].m_X - Q[f - 1].m_X, Q[f].m_Z - Q[f - 1].m_Z); T += Path * Hip; } return T; };
                 const float Before = Skate(F);
+                for (const auto& I : C) { for (int f = I.m_First + 1; f <= I.m_Last; ++f) SlideAlong += (F[f].m_X - F[f - 1].m_X) * RootDir[0] + (F[f].m_Z - F[f - 1].m_Z) * RootDir[1]; ContactT += double(I.m_Last - I.m_First) / Fps; }
                 if (!bPlant || C.empty()) { LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} - {} contacts, the planted foot slides {:.1f} cm in all", Raw.m_Anim.m_Name, l, C.size(), Before * 100)); continue; }
                 xanimation::leg_chain Leg; Leg.m_Thigh = Lg.m_Thigh; Leg.m_Calf = Lg.m_Calf; Leg.m_Foot = Lg.m_Foot;
                 const auto Res = xanimation::PlantFoot(Frames, nB, Parents, Leg, C);
@@ -1241,6 +1301,13 @@ namespace xanim_package_compiler
                 bChanged = true;
                 LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} planted over {} contacts - the foot slides {:.1f} cm -> {:.1f} cm in all; {} frames solved, largest miss {:.1f} cm"
                     , Raw.m_Anim.m_Name, l, C.size(), Before * 100, Skate(Feet(Lg.m_Foot)) * 100, Res.m_nFrames, Res.m_MaxMiss * 100));
+            }
+            if (Dur > 0 && ContactT > 0.1)
+            {
+                const float RootSpeed = RootDist / Dur, FeetSpeed = RootSpeed - float(SlideAlong / ContactT);      // (a planted foot drifting forward: the feet carry the body less far than the root says)
+                const float Gate = RootSpeed > 0.3f * Hip ? std::fabs(RootSpeed - FeetSpeed) / RootSpeed : 0.0f;          // (travelling clips only: over 0.3 hip-heights a second)
+                if (Gate > 0.10f) LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': FAIL root against feet - the root travels {:.2f} m/s, its planted feet carry it {:.2f} m/s ({:.0f} % apart, over 10 %): it skates whatever the engine does", Raw.m_Anim.m_Name, RootSpeed, FeetSpeed, Gate * 100));
+                else if (RootSpeed > 0.3f * Hip) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': root against feet ok - root {:.2f} m/s, feet {:.2f} m/s", Raw.m_Anim.m_Name, RootSpeed, FeetSpeed));
             }
             if (!bChanged) return;
             xraw3d::anim Out; Out.m_Name = Raw.m_Anim.m_Name; Out.m_FPS = Raw.m_Anim.m_FPS; Out.m_nFrames = nF; Out.m_Bone.resize(nB);
