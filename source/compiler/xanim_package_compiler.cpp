@@ -577,7 +577,13 @@ namespace xanim_package_compiler
                             std::vector<xmath::fvec3> Travel(static_cast<std::size_t>(OutFrames));
                             float Far = 0;
                             for (int f = 0; f < OutFrames; ++f) { const auto H = HipsAt(f); Travel[f] = xmath::fvec3(H.m_X - H0.m_X, 0, H.m_Z - H0.m_Z); Far = std::max(Far, Travel[f].Length()); }
-                            if (Far > 0.05f)
+                            // (2026-12-21: a clip that stays in place but holds its hips far off the root - a split jump's in-air loop, 0.9 m - kept the
+                            // offset while its travelling neighbours had theirs taken out: the hand-over between them moved the body 92 cm in a frame,
+                            // SmokeTests rig's leap. Its offset goes too; its root motion stays none)
+                            const auto R0i = AllKeyFrames[KeyFrameBase + iSkelRoot].m_Position;
+                            const bool bInPlaceOff = Far <= 0.05f && xmath::fvec3(H0.m_X - R0i.m_X, 0, H0.m_Z - R0i.m_Z).Length() > 0.1f;
+                            if (bInPlaceOff) for (auto& Tv : Travel) Tv = xmath::fvec3(0, 0, 0);
+                            if (Far > 0.05f || bInPlaceOff)
                             {
                                 // (moved back below the root: the root's child on the hips' chain. Moving the root itself left the root bone a
                                 // clip's travel away from the character - skin weighted to it stretched there: C70, the 'wrong-way shadow' wedge)
