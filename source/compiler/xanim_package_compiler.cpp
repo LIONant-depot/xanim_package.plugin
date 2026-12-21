@@ -1287,7 +1287,9 @@ namespace xanim_package_compiler
                     {
                         const bool b = f < nF - 1 && Planted(f);
                         if (b && Start < 0) Start = f;
-                        if (!b && Start >= 0) { if (f - Start >= 2) Ce.push_back({ Start, f, 0.0f }); Start = -1; }
+                        // (LANDING, 2026-12-21 night: the frame the foot comes down on is the contact's - low already, still moving its last
+                        // centimetres; started a frame later the lock took 0.03 s after touch-down and 44-65 % of the planted slide left was before it)
+                        if (!b && Start >= 0) { if (f - Start >= 2) Ce.push_back({ Start > 0 && F[static_cast<std::size_t>(Start) - 1].m_Y - Low <= Cfg.m_MaxHeight ? Start - 1 : Start, f, 0.0f }); Start = -1; }
                     }
                     Raw.m_AutoContacts.push_back({ std::string(Names[static_cast<std::size_t>(Lg.m_Foot)]), Ce }); Raw.m_ContactFps = Fps;
                 }
