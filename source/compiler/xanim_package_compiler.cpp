@@ -713,6 +713,12 @@ namespace xanim_package_compiler
                             return k < 0 ? L0.first * k + L0.second : k >= N ? L1.first * k + L1.second : double(Yaw[static_cast<std::size_t>(k)]); };
                         std::vector<float> Sm(Yaw.size());
                         for (int f = 0; f < N; ++f) { double S = 0; for (int k = f - H; k <= f + H; ++k) S += At(k); Sm[static_cast<std::size_t>(f)] = float(S / double(2 * H + 1)); }
+                        // (a clip that turns and stops turning - a turn in place, a turn-around - is not a steady turn: the line through its last second ran
+                        // on past its end, Turn_180 read 208 deg for the 180 it turns, was played scaled 0.87 and left the hips 45 deg short of the new
+                        // facing for the next clip to swing round. Such a clip's window narrows toward its ends: the facing starts and ends on the
+                        // body's own heading. SmokeTests PlayTest1 2026-12-22)
+                        if (!bLoop && N > 2 && std::abs(Yaw.back() - Yaw.front()) > 1.0f && std::max(std::abs(L1.first * (N - 1) + L1.second - Yaw.back()), std::abs(L0.second - Yaw.front())) > 0.17f)
+                            for (int f = 0; f < N; ++f) { const int h = std::min({ H, f, N - 1 - f }); double S = 0; for (int k = f - h; k <= f + h; ++k) S += Yaw[static_cast<std::size_t>(k)]; Sm[static_cast<std::size_t>(f)] = float(S / double(2 * h + 1)); }
                         const float Zero = Sm.empty() ? 0.0f : Sm.front();
                         double Sq = 0; float Worst = 0;             // (data check: how far the body's heading swings around its facing)
                         for (int f = 0; f < N; ++f) { const float d = Yaw[static_cast<std::size_t>(f)] - Sm[static_cast<std::size_t>(f)]; Sq += double(d) * d; Worst = std::max(Worst, std::abs(d)); }
@@ -734,6 +740,28 @@ namespace xanim_package_compiler
                             auto& K = AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + iSkelRoot];
                             K.m_Rotation = (Q * K.m_Rotation).NormalizeSafeCopy();
                             K.m_Position = Q * K.m_Position;
+                        }
+                        // The root bone then keeps its rest rotation and its children carry what is left of its turn (their worlds do not change).
+                        // A clip authored with a still root turns at its hips: taking the turn out left the root turned back 176 deg and the hips
+                        // turned on 171, equal in the world, but a transition eases every bone's own offset away: two offsets near half a turn
+                        // went round the same way and the body spun 330 deg leaving a running turn-around (SmokeTests PlayTest1 2026-12-22).
+                        {
+                            const xmath::fquat RestRoot = xmath::fquat(ResolvedBones[iSkelRoot].m_RestRotX, ResolvedBones[iSkelRoot].m_RestRotY, ResolvedBones[iSkelRoot].m_RestRotZ, ResolvedBones[iSkelRoot].m_RestRotW).NormalizeSafeCopy();
+                            for (int f = 0; f < OutFrames; ++f)
+                            {
+                                const std::size_t F0 = KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones;
+                                auto& R = AllKeyFrames[F0 + iSkelRoot];
+                                const xmath::fquat D = (RestRoot.ConjugateCopy() * R.m_Rotation).NormalizeSafeCopy();
+                                for (int b = 0; b < nSkelBones; ++b)
+                                {
+                                    if (ResolvedBones[b].m_iParent != iSkelRoot) continue;
+                                    auto& K = AllKeyFrames[F0 + b];
+                                    const auto L = D * xmath::fvec3(K.m_Position.m_X * R.m_Scale.m_X, K.m_Position.m_Y * R.m_Scale.m_Y, K.m_Position.m_Z * R.m_Scale.m_Z);
+                                    K.m_Position = xmath::fvec3(L.m_X / R.m_Scale.m_X, L.m_Y / R.m_Scale.m_Y, L.m_Z / R.m_Scale.m_Z);
+                                    K.m_Rotation = (D * K.m_Rotation).NormalizeSafeCopy();
+                                }
+                                R.m_Rotation = RestRoot;
+                            }
                         }
                         LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': the root turn taken out of the pose: {:.1f} deg over the clip", CompiledName, Yaw.back() * 57.29578f));
                     }
