@@ -577,6 +577,41 @@ namespace xanim_package_compiler
                             std::vector<xmath::fvec3> Travel(static_cast<std::size_t>(OutFrames));
                             float Far = 0;
                             for (int f = 0; f < OutFrames; ++f) { const auto H = HipsAt(f); Travel[f] = xmath::fvec3(H.m_X - H0.m_X, 0, H.m_Z - H0.m_Z); Far = std::max(Far, Travel[f].Length()); }
+                            // XYZ (2026-12-22, traversal): the rise too - a climb ends on top of what it climbed. The ground under the feet, not the hips' bob:
+                            // the lowest foot at the clip's ends says how far it rose; it rises between the feet's leaving the one and reaching the other
+                            if (RootMotion == xanim_package::root_motion_mode::XYZ)
+                            {
+                                std::vector<std::vector<int>> Feet;
+                                for (int b = 0; b < nSkelBones; ++b) if (Roles[b] == std::uint8_t(xanimation::bone_slot::FOOT)) { Feet.emplace_back(); for (int c = b; c >= 0; c = Par[c]) Feet.back().push_back(c); }
+                                auto LowAt = [&](int f)
+                                {
+                                    float Lo = 1e9f;
+                                    for (const auto& Ft : Feet)
+                                    {
+                                        xmath::fvec3 P(0, 0, 0); xmath::fquat R = xmath::fquat::fromIdentity(); xmath::fvec3 S(1, 1, 1);
+                                        for (auto It = Ft.rbegin(); It != Ft.rend(); ++It)
+                                        {
+                                            const auto& K = AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + *It];
+                                            P = P + R * xmath::fvec3(S.m_X * K.m_Position.m_X, S.m_Y * K.m_Position.m_Y, S.m_Z * K.m_Position.m_Z);
+                                            R = (R * K.m_Rotation).NormalizeSafeCopy(); S = xmath::fvec3(S.m_X * K.m_Scale.m_X, S.m_Y * K.m_Scale.m_Y, S.m_Z * K.m_Scale.m_Z);
+                                        }
+                                        Lo = std::min(Lo, P.m_Y);
+                                    }
+                                    return Lo;
+                                };
+                                if (!Feet.empty() && OutFrames > 6)
+                                {
+                                    std::vector<float> Lo(static_cast<std::size_t>(OutFrames)); for (int f = 0; f < OutFrames; ++f) Lo[f] = LowAt(f);
+                                    const float G0 = *std::min_element(Lo.begin(), Lo.begin() + 6), G1 = *std::min_element(Lo.end() - 6, Lo.end()), Rise = G1 - G0, Tol = 0.08f * std::fabs(H0.m_Y);
+                                    if (std::fabs(Rise) > 0.3f * std::fabs(H0.m_Y))
+                                    {
+                                        int a = 0, b = OutFrames - 1; for (int f = 0; f < OutFrames; ++f) if (std::fabs(Lo[f] - G0) < Tol) a = f;
+                                        for (int f = a; f < OutFrames; ++f) if (std::fabs(Lo[f] - G1) < Tol) { b = f; break; }
+                                        for (int f = 0; f < OutFrames; ++f) { const float x = std::clamp(float(f - a) / float(std::max(1, b - a)), 0.0f, 1.0f); Travel[f].m_Y = Rise * x * x * (3 - 2 * x); }
+                                        LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': the ground rises {:.2f} units under it, between frames {} and {}: in the root motion", CompiledName, Rise, a, b));
+                                    }
+                                }
+                            }
                             // (2026-12-21: a clip that stays in place but holds its hips far off the root - a split jump's in-air loop, 0.9 m - kept the
                             // offset while its travelling neighbours had theirs taken out: the hand-over between them moved the body 92 cm in a frame,
                             // SmokeTests rig's leap. Its offset goes too; its root motion stays none)
