@@ -1351,7 +1351,14 @@ namespace xanim_package_compiler
                 {
                     const xanimation::contact_params Cfg{}; std::vector<xanimation::contact_interval> Ce;
                     float Low = F[0].m_Y; for (const auto& V : F) Low = std::fmin(Low, V.m_Y);
-                    auto Planted = [&](int f) { const auto D = F[static_cast<std::size_t>(f) + 1] - F[static_cast<std::size_t>(f)]; return F[static_cast<std::size_t>(f)].m_Y - Low <= Cfg.m_MaxHeight && F[static_cast<std::size_t>(f) + 1].m_Y - Low <= Cfg.m_MaxHeight && std::sqrt(D.m_X * D.m_X + D.m_Y * D.m_Y + D.m_Z * D.m_Z) * Fps <= Cfg.m_MaxSpeed; };
+                    auto Heel = [&](int f) { const auto D = F[static_cast<std::size_t>(f) + 1] - F[static_cast<std::size_t>(f)]; return F[static_cast<std::size_t>(f)].m_Y - Low <= Cfg.m_MaxHeight && F[static_cast<std::size_t>(f) + 1].m_Y - Low <= Cfg.m_MaxHeight && std::sqrt(D.m_X * D.m_X + D.m_Y * D.m_Y + D.m_Z * D.m_Z) * Fps <= Cfg.m_MaxSpeed; };
+                    // (THE BALL: heel up, the foot still stands on its ball - all of a push-off, and the whole of a pivot. By the ankle alone the contact ended as the
+                    // heel rose 5 cm, and the foot a body turned on was let go of: SmokeTests Run_Turn180, planted to 0.53 s in the recording, marked to 0.23 s)
+                    int iBall = -1; for (int b = 0; b < nB && iBall < 0; ++b) if (Parents[b] == Lg.m_Foot) iBall = b;
+                    const auto Bl = iBall >= 0 ? Feet(iBall) : F; float LowB = Bl[0].m_Y; for (const auto& V : Bl) LowB = std::fmin(LowB, V.m_Y);
+                    int nBall = 0;
+                    auto Ball = [&](int f) { const auto D = Bl[static_cast<std::size_t>(f) + 1] - Bl[static_cast<std::size_t>(f)]; return iBall >= 0 && Bl[static_cast<std::size_t>(f)].m_Y - LowB <= 0.03f && Bl[static_cast<std::size_t>(f) + 1].m_Y - LowB <= 0.03f && D.Length() * Fps <= Cfg.m_MaxSpeed; };
+                    auto Planted = [&](int f) { if (Heel(f)) return true; if (!Ball(f)) return false; ++nBall; return true; };
                     for (int f = 0, Start = -1; f < nF; ++f)
                     {
                         const bool b = f < nF - 1 && Planted(f);
@@ -1360,6 +1367,7 @@ namespace xanim_package_compiler
                         // centimetres; started a frame later the lock took 0.03 s after touch-down and 44-65 % of the planted slide left was before it)
                         if (!b && Start >= 0) { if (f - Start >= 2) Ce.push_back({ Start > 0 && F[static_cast<std::size_t>(Start) - 1].m_Y - Low <= Cfg.m_MaxHeight ? Start - 1 : Start, f, 0.0f }); Start = -1; }
                     }
+                    if (nBall) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} - {} planted frames held by the ball of the foot (heel up)", Raw.m_Anim.m_Name, l, nBall));
                     Raw.m_AutoContacts.push_back({ std::string(Names[static_cast<std::size_t>(Lg.m_Foot)]), Ce }); Raw.m_ContactFps = Fps;
                 }
                 auto Skate = [&](const std::vector<xmath::fvec3>& Q) { float T = 0; for (const auto& I : C) { float Path = 0; for (int f = I.m_First + 1; f <= I.m_Last; ++f) Path += std::hypot(Q[f].m_X - Q[f - 1].m_X, Q[f].m_Z - Q[f - 1].m_Z); T += Path * Hip; } return T; };
