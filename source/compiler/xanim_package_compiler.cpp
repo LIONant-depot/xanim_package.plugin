@@ -684,7 +684,7 @@ namespace xanim_package_compiler
                     if (Arm1 < 0) Arm0 = -1;
                     else if ((W.m_P[Arm0] - W.m_P[Arm1]).Dot(Side) < 0) std::swap(Arm0, Arm1);
                     std::vector<float> Yaw(static_cast<std::size_t>(OutFrames));
-                    float Prev = 0, Acc = 0, Far = 0;
+                    float Prev = 0, Acc = 0, Far = 0, Start = 0;
                     const xmath::fquat RootRestInv = xmath::fquat(ResolvedBones[iSkelRoot].m_RestRotX, ResolvedBones[iSkelRoot].m_RestRotY, ResolvedBones[iSkelRoot].m_RestRotZ, ResolvedBones[iSkelRoot].m_RestRotW).NormalizeSafeCopy().ConjugateCopy();
                     for (int f = 0; f < OutFrames; ++f)
                     {
@@ -701,7 +701,7 @@ namespace xanim_package_compiler
                         }
                         if (Raw.m_bRootAuthored) F = (P.m_Rotation[iSkelRoot] * RootRestInv) * xmath::fvec3(0, 0, 1);      // (the root bone's own turn from its rest)
                         const float A = std::atan2(F.m_X, F.m_Z);
-                        if (f == 0) Prev = A;
+                        if (f == 0) { Prev = A; if (Raw.m_bRootAuthored && std::abs(A) > 0.035f) Start = A; }
                         float d = A - Prev; while (d > 3.14159265f) d -= 6.2831853f; while (d < -3.14159265f) d += 6.2831853f;     // (unwrapped)
                         Acc += d; Prev = A; Yaw[static_cast<std::size_t>(f)] = Acc;
                     }
@@ -742,13 +742,24 @@ namespace xanim_package_compiler
                         Yaw.swap(Sm);
                         for (float y : Yaw) Far = std::max(Far, std::abs(y));
                     }
-                    if (Far > 0.035f)
+                    // (a clip whose authored root starts turned away - a start that turns around, authored so that it ENDS facing forward - is turned as a
+                    // whole to start facing forward: its path was left in the frame it ends in while its turn counted from its first frame, so it read
+                    // as leaving backwards at 5.4 m/s, 2026-12-24)
+                    if (Start != 0)
+                    {
+                        const xmath::fquat Q(0.0f, std::sin(-0.5f * Start), 0.0f, std::cos(-0.5f * Start));
+                        for (int f = 0; f < OutFrames; ++f) AllRootMotion[Base + static_cast<std::size_t>(f)] = Q * AllRootMotion[Base + static_cast<std::size_t>(f)];
+                        Out.m_LoopDisplacement = Q * Out.m_LoopDisplacement;
+                        LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': its root starts turned {:.1f} deg away: the whole clip turned to start facing forward, it goes to ({:.3f} {:.3f} {:.3f})", CompiledName
+                            , Start * 57.29578f, Out.m_LoopDisplacement.m_X, Out.m_LoopDisplacement.m_Y, Out.m_LoopDisplacement.m_Z));
+                    }
+                    if (Far > 0.035f || Start != 0)
                     {
                         for (int f = 0; f < OutFrames; ++f)
                         {
                             const float T = Yaw[static_cast<std::size_t>(f)];
                             m_RootTurn[Base + static_cast<std::size_t>(f)] = T;
-                            const xmath::fquat Q(0.0f, std::sin(-0.5f * T), 0.0f, std::cos(-0.5f * T));
+                            const xmath::fquat Q(0.0f, std::sin(-0.5f * (T + Start)), 0.0f, std::cos(-0.5f * (T + Start)));
                             auto& K = AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + iSkelRoot];
                             K.m_Rotation = (Q * K.m_Rotation).NormalizeSafeCopy();
                             K.m_Position = Q * K.m_Position;
