@@ -30,7 +30,7 @@ Run as `<resource name>\<Command>`. Paths and values are text, in quotes.
 | Command | |
 |---|---|
 | `ListClips` | every clip: name, imported name, options, and whether a compiled clip exists |
-| `ListProperties [-Filter text]`, `SetProperty -Path -Value [-Before]` | descriptor properties (undoable); a clip's fields are `AnimPackage/ImportSources[G:s]/Clips[G:c]/<Name, Delete, Loop, DownsampleFPS, TrimStartFrame, TrimEndFrame, RootMotion>`; `RootMotion` takes `None`, `XZ Only` or `XYZ` |
+| `ListProperties [-Filter text]`, `SetProperty -Path -Value [-Before]` | descriptor properties (undoable); a clip's fields are `AnimPackage/ImportSources[G:s]/Clips[G:c]/<Name, Delete, Loop, DownsampleFPS, TrimStartFrame, TrimEndFrame, RootMotion>`; `RootMotion` takes `None`, `XZ Only` or `XYZ`; a source's `AnimPackage/ImportSources[G:s]/RootMotionFrom` takes `Body (measured)` (the default: the travel and the facing are measured from the hips and shoulders) or `Root bone (authored)` (they are the animation's own root bone's, as clips made with root motion in Unreal have it) |
 | `ListOp -Path -Op Insert\|Delete\|Move -Index n [-ToIndex n]` | inserts, deletes or moves an element in the middle of a 1D array property (undoable); ordinal keys only |
 | `SelectClip -Source s -Clip c` | which clip plays (view state) |
 | `Play`, `Pause`, `Seek -Time seconds`, `SetSpeed -Index step`, `PlaybackInfo` | the transport (view state) |

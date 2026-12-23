@@ -34,6 +34,7 @@ namespace xanim_package_compiler
             std::wstring   m_SourceFile;
             bool           m_bInSkeletonSpace = false;     // the keys are already the package skeleton's own (retargeted: its Pre/PostTransform are not applied again)
             std::uint64_t  m_FromSkeleton = 0;             // a clip taken from another animation PACKAGE: that package's skeleton (its keys are in that skeleton's space already)
+            bool           m_bRootAuthored = false;        // the source's RootMotionFrom is the root bone: its travel and its turn are the root motion, nothing is measured from the body
             bool           m_bPlanted = false;             // the Retarget's PlantFeet held its feet already (E58 does not plant again)
             // the feet's support contacts as CleanUpRaw measured them (per leg: its foot bone and the intervals, in the raw clip's frames) - a clip
             // without authored Footstep/Contact events gets them as its events: the foot lock's contact signal by default (2026-12-21: Lesson 5's
@@ -521,6 +522,9 @@ namespace xanim_package_compiler
                     AllRootMotion.resize(RootMotionBase + OutFrames);
 
                     const auto Frame0Pos = AllKeyFrames[KeyFrameBase + 0 * nSkelBones + iSkelRoot].m_Position;
+                    // (an authored root IS the character's place: the pose keeps it where it rests, also when the clip starts away from the origin)
+                    auto KeepPos = Frame0Pos;
+                    if (Raw.m_bRootAuthored) { KeepPos.m_X = ResolvedBones[iSkelRoot].m_RestPosition.m_X; KeepPos.m_Z = ResolvedBones[iSkelRoot].m_RestPosition.m_Z; }
 
                     for (int f = 0; f < OutFrames; ++f)
                     {
@@ -530,13 +534,13 @@ namespace xanim_package_compiler
                         if (RootMotion == xanim_package::root_motion_mode::XZ_ONLY)
                         {
                             AllRootMotion[RootMotionBase + f] = xmath::fvec3(Delta.m_X, 0.f, Delta.m_Z);
-                            RootKey.m_Position.m_X = Frame0Pos.m_X;
-                            RootKey.m_Position.m_Z = Frame0Pos.m_Z;
+                            RootKey.m_Position.m_X = KeepPos.m_X;
+                            RootKey.m_Position.m_Z = KeepPos.m_Z;
                         }
                         else // XYZ
                         {
                             AllRootMotion[RootMotionBase + f] = Delta;
-                            RootKey.m_Position = Frame0Pos;
+                            RootKey.m_Position = KeepPos;
                         }
                     }
 
@@ -548,7 +552,10 @@ namespace xanim_package_compiler
                     float RootTravel = 0;
                     for (int f = 0; f < OutFrames; ++f) RootTravel = std::max(RootTravel, AllRootMotion[RootMotionBase + f].Length());
                     int iHips = -1;
-                    if (RootTravel < 1e-3f && OutFrames > 1)
+                    if (Raw.m_bRootAuthored)
+                        LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': root motion from its root bone: it goes to ({:.3f} {:.3f} {:.3f}), at most {:.3f} units away", CompiledName
+                            , Out.m_LoopDisplacement.m_X, Out.m_LoopDisplacement.m_Y, Out.m_LoopDisplacement.m_Z, RootTravel));
+                    else if (RootTravel < 1e-3f && OutFrames > 1)
                     {
                         std::vector<std::string_view> Names(static_cast<std::size_t>(nSkelBones)); std::vector<std::int32_t> Par(static_cast<std::size_t>(nSkelBones)); xanimation::pose RestP; RestP.resize(nSkelBones);
                         for (int b = 0; b < nSkelBones; ++b)
@@ -678,6 +685,7 @@ namespace xanim_package_compiler
                     else if ((W.m_P[Arm0] - W.m_P[Arm1]).Dot(Side) < 0) std::swap(Arm0, Arm1);
                     std::vector<float> Yaw(static_cast<std::size_t>(OutFrames));
                     float Prev = 0, Acc = 0, Far = 0;
+                    const xmath::fquat RootRestInv = xmath::fquat(ResolvedBones[iSkelRoot].m_RestRotX, ResolvedBones[iSkelRoot].m_RestRotY, ResolvedBones[iSkelRoot].m_RestRotZ, ResolvedBones[iSkelRoot].m_RestRotW).NormalizeSafeCopy().ConjugateCopy();
                     for (int f = 0; f < OutFrames; ++f)
                     {
                         for (int b = 0; b < nSkelBones; ++b) P.set(b, AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + b]);
@@ -691,6 +699,7 @@ namespace xanim_package_compiler
                             const auto S = S1.NormalizeSafeCopy() + S2.NormalizeSafeCopy();
                             if (S.LengthSq() > 1e-6f) F = S.Cross(xmath::fvec3(0, 1, 0));
                         }
+                        if (Raw.m_bRootAuthored) F = (P.m_Rotation[iSkelRoot] * RootRestInv) * xmath::fvec3(0, 0, 1);      // (the root bone's own turn from its rest)
                         const float A = std::atan2(F.m_X, F.m_Z);
                         if (f == 0) Prev = A;
                         float d = A - Prev; while (d > 3.14159265f) d -= 6.2831853f; while (d < -3.14159265f) d += 6.2831853f;     // (unwrapped)
@@ -700,6 +709,9 @@ namespace xanim_package_compiler
                     // heading goes on along a line fitted to its first / last stride (a steady turn stays exact), then the whole is shifted so frame
                     // 0 faces 0 (the entity faces the smoothed heading; the pose keeps its hips' twist). Raw, a side-step's hips swing 12-42 deg
                     // every step: the entity wiggled with them and motion matching read the swing as facing (AnimDemo's strafer kept Stand)
+                    // (an authored root has no gait in it: taken as it is)
+                    if (Raw.m_bRootAuthored) { for (float y : Yaw) Far = std::max(Far, std::abs(y)); }
+                    else
                     {
                         const int H = std::max(1, int(std::lround(0.5 * double(FinalFPS)))), N = OutFrames;
                         auto Line = [&](int a, int b) { double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;          // least squares over frames a..b
@@ -1215,6 +1227,33 @@ namespace xanim_package_compiler
                 }
             }
 
+            // An authored root (RootMotionFrom): the retargeter leaves the destination's root at its rest place and gives the whole travel to the hips. Here the root goes where
+            // the source's root goes (its travel scaled as the hips' is, its turn), and its children are put back: no bone's world place changes
+            if (Source.m_RootMotionFrom == xanim_package_desc::root_motion_from::ROOT_BONE && iRoot >= 0)
+            {
+                int iDRoot = -1; for (int d = 0; d < nDst; ++d) if (DstManifest.m_Bones[d].m_iParent < 0) { iDRoot = d; break; }
+                const auto& Map = Ctx.m_Mapping.m_Auto.m_Map; const auto& SB = SrcManifest.m_Bones[iRoot];
+                const auto SrcRestInv = xmath::fquat(SB.m_RestRotX, SB.m_RestRotY, SB.m_RestRotZ, SB.m_RestRotW).NormalizeSafeCopy().ConjugateCopy();
+                const bool bTurns = iDRoot >= 0 && Map.m_SourceOf[iDRoot] == iRoot;      // (mapped: the retargeter has turned it already)
+                for (int f = 0; f < nFrames && iDRoot >= 0; ++f)
+                {
+                    const auto& SK = Frames[static_cast<std::size_t>(f) * nSrc + iRoot];
+                    auto* pK = &Baked[static_cast<std::size_t>(f) * nDst]; auto& K = pK[iDRoot]; const auto Old = K;
+                    K.m_Position = Old.m_Position + (Map.m_Registration * (SK.m_Position - SB.m_RestPosition)) * Ctx.m_Retargeter.hipScale();
+                    if (!bTurns) K.m_Rotation = ((Map.m_Registration * (SK.m_Rotation * SrcRestInv) * Map.m_Registration.ConjugateCopy()) * Old.m_Rotation).NormalizeSafeCopy();
+                    const auto Inv = K.m_Rotation.ConjugateCopy();
+                    for (int d = 0; d < nDst; ++d)
+                    {
+                        if (DstManifest.m_Bones[d].m_iParent != iDRoot) continue;
+                        const auto& S = Old.m_Scale; auto& C = pK[d];
+                        const auto W = Old.m_Position + Old.m_Rotation * xmath::fvec3(S.m_X * C.m_Position.m_X, S.m_Y * C.m_Position.m_Y, S.m_Z * C.m_Position.m_Z);
+                        const auto L = Inv * (W - K.m_Position);
+                        C.m_Position = xmath::fvec3(L.m_X / S.m_X, L.m_Y / S.m_Y, L.m_Z / S.m_Z);
+                        C.m_Rotation = (Inv * (Old.m_Rotation * C.m_Rotation)).NormalizeSafeCopy();
+                    }
+                }
+            }
+
             // a numeric look at the result (the log is how a retarget is judged without eyes): the hands and feet, relative to the hips and in hip heights, for the source
             // (in its skeleton space) and the destination (baked), on a few frames. A transfer that works gives the two nearly the same numbers.
             {
@@ -1483,6 +1522,7 @@ namespace xanim_package_compiler
                 }
                 else if (!Raw.m_bInSkeletonSpace) FoldRaw(Raw, ResolvedBones);            // an asset on this skeleton: its nodes folded into this skeleton's joints
                 const auto* pSrc = FindSource(Raw.m_SourceFile);
+                Raw.m_bRootAuthored = pSrc && pSrc->m_RootMotionFrom == xanim_package_desc::root_motion_from::ROOT_BONE;
                 CleanUpRaw(Raw, Manifest, pSrc && pSrc->m_bPlantFeet && !Raw.m_bPlanted);      // E58: every source: its feet measured, planted when asked
             }
 
