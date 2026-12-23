@@ -1184,6 +1184,8 @@ namespace xanim_package_compiler
             // GROUND (2026-12-04, the traversal pack on the xLION Humanoid: hip heights matched to 0.95 but the feet came out 7 mm over the floor - the two
             // rigs' ankles sit at different heights over the sole): the clip's lowest foot over all its frames is put at the destination rest's lowest foot,
             // by moving the destination root (all frames, the same amount). A clip that never touches down is left alone (more than a fifth of the hip height off).
+            // Only the frames he stands in count (hips above 0.6 of their height at rest): lying, an ankle is lower than any standing one, and a get-up from the back came out 13 cm
+            // in the air (2026-12-23). None such: all frames
             // XLION_RETARGET_GROUND=0: off
             if (const char* e = std::getenv("XLION_RETARGET_GROUND"); !(e && *e == '0') && nFrames > 0)
             {
@@ -1195,13 +1197,15 @@ namespace xanim_package_compiler
                 if (Feet.size() >= 2 && iDRoot >= 0 && HD0 >= 0)
                 {
                     float RestLow = 1e30f; for (const int F : Feet) RestLow = std::min(RestLow, DRest0[std::size_t(F)].m_Y);
-                    float Low = 1e30f;
+                    float Low = 1e30f, LowAll = 1e30f; const float HipRest = xanimation::details::HipHeight(DRest0, HD0);
                     for (int f = 0; f < nFrames; ++f)
                     {
                         xanimation::pose P; P.resize(nDst); for (int d = 0; d < nDst; ++d) P.set(d, Baked[static_cast<std::size_t>(f) * nDst + d]);
                         std::vector<xmath::fquat> R; std::vector<xmath::fvec3> W; xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, P, R, W);
-                        for (const int F : Feet) Low = std::min(Low, W[std::size_t(F)].m_Y);
+                        const bool bStands = W[std::size_t(HD0)].m_Y > 0.6f * HipRest;
+                        for (const int F : Feet) { LowAll = std::min(LowAll, W[std::size_t(F)].m_Y); if (bStands) Low = std::min(Low, W[std::size_t(F)].m_Y); }
                     }
+                    if (Low > 1e29f) Low = LowAll;
                     const float Off = Low - RestLow, Hd0 = xanimation::details::HipHeight(DRest0, HD0);
                     if (std::fabs(Off) > 1e-4f * Hd0 && std::fabs(Off) < 0.2f * Hd0)
                     {
