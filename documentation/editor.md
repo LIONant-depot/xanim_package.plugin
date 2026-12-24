@@ -33,7 +33,9 @@ stands, jumps, climbs, aiming, and actions (what is played only when asked for: 
 A jump's picture shows how high it goes and the floor it leaves or comes down on, a climb's what it goes onto or over, and the aiming poses stand where they
 point: straight ahead in the middle, up above it.
 
-- **Add clips**: drag files or folders from the Assets tab onto the map. The retarget that fits each file's bones is found among the project's; after the
+- **Add clips**: drag files or folders onto the map, from the Assets tab or straight from Windows Explorer. What comes from outside the project is copied into it,
+  beside the package's other clips (`Assets\Animations` when it has none); a folder keeps its name and its subfolders, files that are no animations stay out, and an
+  undo leaves the copies where they are. The retarget that fits each file's bones is found among the project's; after the
   first compile the motion of each clip says what it is, and its Loop switch, its `RootMotion` and its markers are set. Where two things move alike the name
   helps: a word like Punch or Roll makes it an action, and a high kick and a hurdle no hand touches are told apart by it. Two undo steps: what the clips are,
   then the files.
@@ -79,7 +81,7 @@ Run as `<resource name>\<Command>`. Paths and values are text, in quotes.
 | `ListProperties [-Filter text]`, `SetProperty -Path -Value [-Before]` | descriptor properties (undoable); a clip's fields are `AnimPackage/ImportSources[G:s]/Clips[G:c]/<Name, Delete, Loop, DownsampleFPS, TrimStartFrame, TrimEndFrame, RootMotion>`; `RootMotion` takes `None`, `XZ Only` or `XYZ`; a source's `AnimPackage/ImportSources[G:s]/RootMotionFrom` takes `Body (measured)` (the default: the travel and the facing are measured from the hips and shoulders) or `Root bone (authored)` (they are the animation's own root bone's, as clips made with root motion in Unreal have it) |
 | `ListOp -Path -Op Insert\|Delete\|Move -Index n [-ToIndex n]` | inserts, deletes or moves an element in the middle of a 1D array property (undoable); ordinal keys only |
 | `SelectClip -Source s -Clip c` | which clip plays (view state) |
-| `AddClips -From "Assets\Folder\|Assets\File.fbx"` | what dropping them on the Map does: adds, saves and compiles (undoable) |
+| `AddClips -From "Assets\Folder\|Assets\File.fbx"` | what dropping them on the Map does: adds, saves and compiles (undoable); a path outside the project is copied in first |
 | `ClipUse -Clip name -As Loops\|Starts\|Stops\|Pivots\|Turns\|"Speed changes"\|Stands\|Jumps\|Climbs\|Aiming\|Actions` | what dragging a clip onto a picture of the Map does (undoable) |
 | `ClipMap [-Show Loops] [-Low 0\|1]` | what the Map shows, and where each clip is |
 | `Play`, `Pause`, `Seek -Time seconds`, `SetSpeed -Index step`, `PlaybackInfo` | the transport (view state) |

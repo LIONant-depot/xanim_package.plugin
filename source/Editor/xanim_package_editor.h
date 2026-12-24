@@ -6159,7 +6159,7 @@ namespace xanim_package_editor
             if (ImGui::IsItemDeactivatedAfterEdit() && Value != m_IntBefore) SetClipProperty(iSource, iClip, pField, std::to_string(Value), std::to_string(m_IntBefore));
         }
 
-        // Adds files as sources (AddClips, a drop on the Map). Paths: relative to the project, or absolute under it. The first of the two undo steps
+        // Adds files as sources (AddClips, a drop on the Map). Paths: relative to the project, or absolute; what is outside the project is copied in. The first of the two undo steps
         std::string AddClips(const std::vector<std::filesystem::path>& Paths) noexcept
         {
             auto* pDesc = Desc(); m_bAddFailed = true;
@@ -6174,10 +6174,19 @@ namespace xanim_package_editor
             const auto Uses = [&](std::uint64_t R) { int n = 0; for (const auto& S : pDesc->m_ImportSources) n += S.bAsset() && S.m_Retarget.m_Instance.m_Value == R; return n; };
             const auto RootFrom = [&](std::uint64_t R) { int n = 0; for (const auto& S : pDesc->m_ImportSources) if (S.bAsset() && S.m_Retarget.m_Instance.m_Value == R) n += S.m_RootMotionFrom == xanim_package_desc::root_motion_from::ROOT_BONE ? 1 : -1; return n > 0 ? xanim_package_desc::root_motion_from::ROOT_BONE : xanim_package_desc::root_motion_from::BODY; };
             std::set<std::string> Taken; for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) Taken.insert(C.m_Name);
-            std::set<std::uint64_t> RootWalks; std::vector<xanim_package_desc::import_source> New; std::vector<std::string> Strange; int Had = 0, nClips = 0;
+            // what comes from outside goes beside the set's other files (the folder most of them are in); a folder keeps its name and what is under it
+            const auto InProject = [&](const std::filesystem::path& P) { std::error_code Ec; auto R = std::filesystem::relative(P, Project, Ec); if (Ec || R.empty() || *R.begin() == L".." || R.is_absolute()) R.clear(); return R; };      // (empty: it is outside)
+            const auto Home = [&] { std::map<std::wstring, int> N; for (const auto& S : pDesc->m_ImportSources) if (S.bAsset()) ++N[std::filesystem::path(S.m_Path).parent_path().wstring()]; const auto Most = std::ranges::max_element(N, {}, [](const auto& E) { return E.second; }); return Project / (Most == N.end() ? std::wstring(L"Assets\\Animations") : Most->first); }();
+            const auto FolderFor = [&](const std::filesystem::path& File)
+            {
+                for (auto P : From) { P = P.lexically_normal(); if (!P.has_filename()) P = P.parent_path(); if (const auto R = File.lexically_normal().lexically_relative(P); !R.empty() && R != L"." && *R.begin() != L"..") return (_wcsicmp(Home.filename().c_str(), P.filename().c_str()) == 0 ? Home : Home / P.filename()) / R.parent_path(); }
+                return Home;
+            };
+            std::set<std::uint64_t> RootWalks; std::vector<xanim_package_desc::import_source> New; std::vector<std::string> Strange, Failed; int Had = 0, nClips = 0, nCopied = 0;
             for (const auto& File : Files)
             {
-                std::error_code Ec; const auto Rel = std::filesystem::relative(File, Project, Ec).wstring(); if (Ec || Rel.starts_with(L"..")) { Strange.push_back(File.filename().string() + " is outside the project"); continue; }
+                std::error_code Ec; const bool bOutside = InProject(File).empty(); bool bThere = false; const auto In = bOutside ? xresource_editor::external_files::PlaceFor(File, FolderFor(File), bThere) : File;
+                const auto Rel = InProject(In).wstring();
                 if (std::ranges::any_of(pDesc->m_ImportSources, [&](const auto& S) { return S.bAsset() && _wcsicmp(S.m_Path.c_str(), Rel.c_str()) == 0; })) { ++Had; continue; }
                 const auto Names = add_clips::Read(File); const add_clips::way_in* pWay = nullptr; float Best = 0; int BestUses = -1;
                 for (const auto& W : Ways) if (add_clips::Fits(Names, W.m_Bones) > 0.6f)      // (the most alike; of equals the one whose skeleton came from the same folder, then the one used most here)
@@ -6185,10 +6194,16 @@ namespace xanim_package_editor
                     const float f = add_clips::Alike(Names, W.m_Bones); const int n = Uses(W.m_Retarget) + (!W.m_Folder.empty() && W.m_Folder == std::filesystem::path(File).lexically_normal().parent_path() ? 100000 : 0);
                     if (f > Best + 0.005f || (f > Best - 0.005f && n > BestUses)) { Best = std::max(Best, f); BestUses = n; pWay = &W; }
                 }
-                if (!pWay) { Strange.push_back(File.filename().string()); continue; }
+                if (!pWay) { Strange.push_back(xstrtool::To(File.filename().wstring())); continue; }
+                if (bOutside && !bThere)
+                {
+                    std::filesystem::create_directories(In.parent_path(), Ec); if (!Ec) std::filesystem::copy_file(File, In, Ec);
+                    if (Ec) { Failed.push_back(std::format("{} ({})", xstrtool::To(File.filename().wstring()), Ec.message())); continue; }
+                    ++nCopied;
+                }
                 auto& S = New.emplace_back(); S.m_Path = Rel; S.m_Kind = pWay->m_Retarget ? xanim_package_desc::import_kind::DIFFERENT_SKELETON_ASSET : xanim_package_desc::import_kind::SAME_SKELETON_ASSET;
                 S.m_Retarget.m_Instance.m_Value = pWay->m_Retarget; S.m_RootMotionFrom = RootFrom(pWay->m_Retarget); if (Names.m_bRootWalks) RootWalks.insert(pWay->m_Retarget);
-                const auto Stem = xstrtool::To(File.stem().wstring());
+                const auto Stem = xstrtool::To(In.stem().wstring());
                 for (const auto& T : Names.m_Takes)
                 {
                     auto& C = S.m_Clips.emplace_back(); C.m_OriginalName = T; C.m_RootMotion = xanim_package::root_motion_mode::XZ_ONLY;
@@ -6198,6 +6213,7 @@ namespace xanim_package_editor
             }
             for (auto& S : New) if (RootWalks.contains(S.m_Retarget.m_Instance.m_Value) && !Uses(S.m_Retarget.m_Instance.m_Value)) S.m_RootMotionFrom = xanim_package_desc::root_motion_from::ROOT_BONE;      // (their maker says where the character goes: one of them tells for the set, a turn on the spot does not go anywhere)
             std::string Left; if (Had) Left += std::format("; {} already here", Had); if (!Strange.empty()) Left += std::format("; {} for a body this project has no Retarget from: {}{}", Strange.size(), Strange.front(), Strange.size() > 1 ? "..." : "");
+            if (!Failed.empty()) Left += std::format("; {} could not be copied: {}{}", Failed.size(), Failed.front(), Failed.size() > 1 ? "..." : ""); if (nCopied) Left += std::format("; copied into {}", xstrtool::To(InProject(Home).wstring()));
             if (New.empty()) return Say("nothing new" + Left);
             std::vector<std::wstring> Added; for (const auto& S : New) Added.push_back(S.m_Path); const auto nFiles = New.size();
             if (const auto E = DirectOneStep(std::format("Add {} clip file(s)", nFiles), [&](desc& D) -> std::string { for (auto& S : New) D.m_ImportSources.push_back(std::move(S)); return {}; }); !E.empty()) return Say(E);
@@ -6350,7 +6366,7 @@ namespace xanim_package_editor
                 else { ImGui::PushTextWrapPos(0); if (m_bAddFailed) ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.2f, 1), "%s", m_AddNote.c_str()); else ImGui::TextDisabled("%s", m_AddNote.c_str()); ImGui::PopTextWrapPos(); if (ImGui::IsItemClicked()) m_AddNote.clear(); }
             }
             RenderClipMapBody();
-            // files and folders dropped from the Assets tab
+            // files and folders dropped from the Assets tab, or from outside the editor
             if (ImGui::BeginDragDropTargetCustom(ImRect(P0, { P0.x + Room.x, P0.y + Room.y }), ImGui::GetID("##drop")))
             {
                 if (const auto* pP = ImGui::AcceptDragDropPayload("XRESOURCE_EDITOR_ASSET_FILE_DRAG"))
@@ -6359,6 +6375,14 @@ namespace xanim_package_editor
                     std::wstring From; if (Drag.m_bWholeSelection) for (const auto& P : xresource_editor::g_AssetFileDragSelection) From += (From.empty() ? L"Assets\\" : L"|Assets\\") + P; else From = L"Assets\\" + std::wstring(Drag.m_SourcePath);
                     (void)m_Undo.Query(std::format("AddClips -From {}", xeditor::Quote(xstrtool::To(From))));
                 }
+                // the same from Explorer, when there is something to use among them
+                const auto isUsable = [](const std::wstring& F) { std::error_code Ec; return add_clips::isAnimationFile(F) || std::filesystem::is_directory(F, Ec); };
+                if (const auto* pHeld = xresource_editor::external_files::Held(); pHeld && std::ranges::any_of(*pHeld, isUsable))
+                    if (const auto* pFiles = xresource_editor::external_files::AcceptDrop())
+                    {
+                        std::wstring From; for (const auto& F : *pFiles) if (isUsable(F)) From += (From.empty() ? L"" : L"|") + F;
+                        (void)m_Undo.Query(std::format("AddClips -From {}", xeditor::Quote(xstrtool::To(From))));
+                    }
                 ImGui::EndDragDropTarget();
             }
         }
