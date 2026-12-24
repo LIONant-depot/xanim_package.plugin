@@ -39,6 +39,11 @@ point: straight ahead in the middle, up above it.
   first compile the motion of each clip says what it is, and its Loop switch, its `RootMotion` and its markers are set. Where two things move alike the name
   helps: a word like Punch or Roll makes it an action, and a high kick and a hurdle no hand touches are told apart by it. Two undo steps: what the clips are,
   then the files.
+- **A new package needs nothing chosen first.** Drop clips on it and it takes the project's skeleton they were made for, and shows them on the model that wears
+  it. When the project has none, the skeleton is made from the files; a model among them comes in too, at its true size. The files may be in other units than the
+  skeleton's own (centimeters and meters): the clips are brought to the skeleton's.
+- **Read the clips** (the wand): what each clip is, read again from its motion. For clips that came in without the Map: made by hand, or brought along by a model.
+  It glows while nobody has said what any of them is. It replaces what was set by hand; undo brings that back.
 - **Play**: click a figure. Where a number says there are several, click again for the next one.
 - **Correct**: drag a figure onto the picture of what it is. It moves at once; the game has it after the next compile.
 - **Gaps**: a dashed circle is a place without a clip; a picture with an orange dot has some. The character still goes there, with the nearest clip bent to fit.
@@ -82,6 +87,7 @@ Run as `<resource name>\<Command>`. Paths and values are text, in quotes.
 | `ListOp -Path -Op Insert\|Delete\|Move -Index n [-ToIndex n]` | inserts, deletes or moves an element in the middle of a 1D array property (undoable); ordinal keys only |
 | `SelectClip -Source s -Clip c` | which clip plays (view state) |
 | `AddClips -From "Assets\Folder\|Assets\File.fbx"` | what dropping them on the Map does: adds, saves and compiles (undoable); a path outside the project is copied in first |
+| `ReadClips` | what the wand of the Map does: reads what every clip is from its motion (undoable) |
 | `ClipUse -Clip name -As Loops\|Starts\|Stops\|Pivots\|Turns\|"Speed changes"\|Stands\|Jumps\|Climbs\|Aiming\|Actions` | what dragging a clip onto a picture of the Map does (undoable) |
 | `ClipMap [-Show Loops] [-Low 0\|1]` | what the Map shows, and where each clip is |
 | `Play`, `Pause`, `Seek -Time seconds`, `SetSpeed -Index step`, `PlaybackInfo` | the transport (view state) |

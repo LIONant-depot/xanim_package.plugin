@@ -11,6 +11,7 @@
 #include "plugins/xretarget.plugin/source/xretarget_mapping.h"
 #include "dependencies/xAnimation/source/xanimation.h"
 #include "dependencies/xAnimation/source/retarget/xanimation_on_the_spot.h"
+#include "dependencies/xAnimation/source/retarget/xanimation_units.h"
 #include "plugins/xskeleton.plugin/source/xskeleton_joint_evidence.h"
 #include "../xanim_package_layers.h"
 #include "../xanim_package.h"
@@ -1070,8 +1071,9 @@ namespace xanim_package_compiler
         //--------------------------------------------------------------------------------------
 
         // Folds the clip's nodes into the joints of a skeleton (the skeleton keeps only its runtime joints): the clip's other nodes' motion is baked into the joints below them
-        void FoldRaw(raw_clip& Raw, const std::vector<xskeleton_desc::bone_manifest::bone_entry>& Joints)
+        void FoldRaw(raw_clip& Raw, const xskeleton_desc::bone_manifest& Manifest)
         {
+        const auto& Joints = Manifest.m_Bones;
         // The skeleton keeps only its runtime joints (xraw3d anim::RuntimeJoints): fold the clip's other nodes the same way, so
         // their motion is baked into the joints below them (documentation/Editors/skeleton_runtime_folding_plan.md)
         {
@@ -1088,6 +1090,34 @@ namespace xanim_package_compiler
                 LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': {} source nodes folded into the skeleton's joints", Raw.m_Anim.m_Name, nBefore - (Raw.m_Anim.m_Bone.size() - (bSyntheticRoot ? 1 : 0))));
             }
         }
+        ToUnits(Raw, Manifest);
+        }
+
+        // A clip file in other units than the skeleton's file (centimeters for a skeleton made from meters): brought to them, before the skeleton's own transform is applied to it
+        void ToUnits(raw_clip& Raw, const xskeleton_desc::bone_manifest& Manifest)
+        {
+            const auto& Joints = Manifest.m_Bones; const auto nRaw = Raw.m_Anim.m_Bone.size();
+            if (Raw.m_Anim.m_nFrames <= 0 || Raw.m_Anim.m_KeyFrame.size() < nRaw) return;
+            const auto Mean = [](const xmath::fvec3& S) { return (std::fabs(S.m_X) + std::fabs(S.m_Y) + std::fabs(S.m_Z)) / 3; };
+            const float Import = Mean(Manifest.m_PreTransformScale) * Mean(Manifest.m_PostTransformScale);        // (in the rest scale of the root: the file's own is without it)
+            std::vector<xanimation::unit_joint> Clip(Joints.size()), Rest(Joints.size()); std::vector<int> Has(Joints.size(), -1);
+            for (std::size_t s = 0; s < Joints.size(); ++s)
+            {
+                for (std::size_t r = 0; r < nRaw; ++r) if (Raw.m_Anim.m_Bone[r].m_Name == Joints[s].m_Name) { Has[s] = int(r); break; }
+                Rest[s] = { Joints[s].m_iParent, Joints[s].m_RestPosition.Length(), Mean(Joints[s].m_RestScale) / (Joints[s].m_iParent < 0 && Import > 0 ? Import : 1.0f) };
+                Clip[s].m_iParent = Joints[s].m_iParent; if (Has[s] >= 0) { const auto& K = Raw.m_Anim.m_KeyFrame[std::size_t(Has[s])]; Clip[s].m_Offset = K.m_Position.Length(); Clip[s].m_Scale = Mean(K.m_Scale); }
+            }
+            const auto U = xanimation::MatchUnits(Clip, Rest); if (!U.any()) return;
+            LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': its file is in other units than the skeleton's: brought to them (bones x {:g}, the root's place x {:g}, scale x {:g})", Raw.m_Anim.m_Name, U.m_Offsets, U.m_Root, U.m_Scale));
+            for (std::size_t s = 0; s < Joints.size(); ++s) if (Has[s] >= 0)
+            {
+                const int p = Joints[s].m_iParent; const bool bTop = p < 0 || Has[std::size_t(p)] < 0;
+                for (int f = 0; f < Raw.m_Anim.m_nFrames; ++f)
+                {
+                    auto& K = Raw.m_Anim.m_KeyFrame[std::size_t(f) * nRaw + std::size_t(Has[s])];
+                    K.m_Position = K.m_Position * (p < 0 ? U.m_Root : U.m_Offsets); if (bTop) K.m_Scale = K.m_Scale * U.m_Scale;
+                }
+            }
         }
 
         //--------------------------------------------------------------------------------------
@@ -1189,7 +1219,7 @@ namespace xanim_package_compiler
             const auto& DstManifest = Ctx.m_Descriptor.m_ResolvedDestination;
             const int nSrc = static_cast<int>(SrcManifest.m_Bones.size()), nDst = static_cast<int>(DstManifest.m_Bones.size());
 
-            if (!Raw.m_bInSkeletonSpace) FoldRaw(Raw, SrcManifest.m_Bones);             // the clip's nodes into the SOURCE skeleton's joints (a package clip has them: it IS the skeleton's)
+            if (!Raw.m_bInSkeletonSpace) FoldRaw(Raw, SrcManifest);             // the clip's nodes into the SOURCE skeleton's joints (a package clip has them: it IS the skeleton's)
             else if (Raw.m_FromSkeleton != Ctx.m_Descriptor.m_Source.m_Instance.m_Value)
                 return xerr::create_f<state, "The package's skeleton is not the Retarget's source skeleton">();
 
@@ -1603,7 +1633,7 @@ namespace xanim_package_compiler
                 {
                     if (auto Err = RetargetRaw(Raw, *pSource); Err) return Err;           // (a package clip is in its skeleton's space already: RetargetRaw knows)
                 }
-                else if (!Raw.m_bInSkeletonSpace) FoldRaw(Raw, ResolvedBones);            // an asset on this skeleton: its nodes folded into this skeleton's joints
+                else if (!Raw.m_bInSkeletonSpace) FoldRaw(Raw, Manifest);            // an asset on this skeleton: its nodes folded into this skeleton's joints
                 const auto* pSrc = FindSource(Raw.m_SourceFile);
                 Raw.m_bRootAuthored = pSrc && pSrc->m_RootMotionFrom == xanim_package_desc::root_motion_from::ROOT_BONE;
                 if (auto It = Overrides.find(Raw.m_SourceFile); It != Overrides.end()) if (auto C = It->second.find(Raw.m_Anim.m_Name); C != It->second.end() && C->second->m_bLoop && C->second->m_TrimEndFrame < 0) CloseOpenLoop(Raw, Manifest);
