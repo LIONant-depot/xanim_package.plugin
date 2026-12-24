@@ -155,6 +155,10 @@ namespace xanim_package_editor
             return bPressed;
         }
 
+        // A loop that goes round a curve: beside the straight one, the farther the tighter, with its path drawn
+        static bool Curves(const xanimation::clip_spot& S) noexcept { return S.m_Kind == kind::MOVE && std::fabs(S.m_Turn) > 0.35f; }
+        static float Round(const xanim_package::anim_package& Pkg, const xanimation::clip_spot& S) noexcept { return Curves(S) ? S.m_Turn / std::max(0.05f, Seconds(Pkg, S.m_Clip)) : 0.0f; }      // (radians a second)
+        static float WayOf(const xanim_package::anim_package& Pkg, const xanimation::clip_spot& S) noexcept { return Curves(S) ? std::clamp(0.25f * Round(Pkg, S), -0.6f, 0.6f) : xanimation::clip_map::Way(S); }
         static std::string WayText(float Way)
         {
             constexpr const char* p[]{ "forward", "forward and to the left", "to the left", "back and to the left", "back", "back and to the right", "to the right", "forward and to the right" };
@@ -165,7 +169,8 @@ namespace xanim_package_editor
             const auto& S = m_Map.m_Spots[std::size_t(c)]; const float L = Seconds(Pkg, c); const int Deg = int(std::lround(std::fabs(xanimation::clip_map::Way(S)) * 57.29578f)); const char* pSide = xanimation::clip_map::Way(S) > 0 ? "left" : "right";
             switch (S.m_Kind)
             {
-            case kind::MOVE:   return std::format("Goes {} at {:.2f} m/s; {:.2f} s, again and again", WayText(S.m_Dir), S.m_Speed, L);
+            case kind::MOVE:   if (Curves(S)) return std::format("Goes round to the {} at {:.2f} m/s, {} degrees a second; {:.2f} s, again and again", S.m_Turn > 0 ? "left" : "right", S.m_Speed, int(std::lround(std::fabs(S.m_Turn) * 57.29578f / std::max(0.05f, L))), L);
+                               return std::format("Goes {} at {:.2f} m/s; {:.2f} s, again and again", WayText(S.m_Dir), S.m_Speed, L);
             case kind::START:  return std::format("From a stand, {} to {:.2f} m/s in {:.2f} s", WayText(xanimation::clip_map::Way(S)), S.m_Out, L);
             case kind::STOP:   return std::format("From {:.2f} m/s, going {}, to a stand in {:.2f} s", S.m_In, WayText(S.m_DirIn), L);
             case kind::PIVOT:  return std::format("Turns {} degrees to the {} at {:.2f} m/s in {:.2f} s", Deg, pSide, S.m_Speed, L);
@@ -226,7 +231,7 @@ namespace xanim_package_editor
             const auto PlaceOf = [&](int c, bool bMirrored)
             {
                 const auto& Q = m_Map.m_Spots[std::size_t(c)]; if (Q.m_Kind == kind::STAND || Q.m_Kind == kind::ACTION) return G.m_O;
-                const float Way = xanimation::clip_map::Way(Q); return G.At(bMirrored ? -Way : Way, Q.m_Kind == kind::TURN ? G.m_Step * 0.55f : G.Radius(Q.m_Speed));
+                const float Way = WayOf(Pkg, Q); return G.At(bMirrored ? -Way : Way, Q.m_Kind == kind::TURN ? G.m_Step * 0.55f : G.Radius(Q.m_Speed));
             };
             const auto LitAt = [&](const lit& E)      // (two clips mixed: between them)
             {
@@ -361,7 +366,7 @@ namespace xanim_package_editor
             // the clips where their motion puts them; those on the same place share it
             for (const auto& S : m_Map.m_Spots) if (S.m_Kind == m_Show && (!bRound || m_Map.isLow(S) == m_bLow))
             {
-                const float Way = xanimation::clip_map::Way(S); const ImVec2 P = At(Way, Radius(S)); place* pAt = nullptr;
+                const float Way = WayOf(Pkg, S); const ImVec2 P = At(Way, Radius(S)); place* pAt = nullptr;
                 for (auto& Q : m_Places) if (std::hypot(Q.m_At.x - P.x, Q.m_At.y - P.y) < 0.42f * Fig) { pAt = &Q; break; }
                 if (!pAt) pAt = &m_Places.emplace_back(place{ P, Fig, {}, S.m_Gait, Way });
                 pAt->m_Clips.push_back(S.m_Clip);
@@ -388,6 +393,11 @@ namespace xanim_package_editor
                         else if (m_Show == kind::PIVOT) ArcArrow(pD, O, Step * 0.5f, -1.5707963f, -1.5707963f - Q.m_Way, A, 2, 7);
                     }
                     Figure(pD, Pkg, c, TimeOf(c, bHot), { Q.m_At.x, Q.m_At.y + 0.45f * Fig }, bHot ? Fig * 1.15f : Fig, Q.m_bMirrored, Q.m_bMirrored ? 0.4f : 1.0f);
+                    if (const auto& S = m_Map.m_Spots[std::size_t(c)]; Curves(S))
+                    {   // (the way it goes in half a second, from its feet)
+                        const float w = Round(Pkg, S); const ImU32 A = Col(ImGuiCol_CheckMark, bHot || bOn ? 1.0f : 0.7f); ImVec2 F{ Q.m_At.x, Q.m_At.y + 0.45f * Fig }; constexpr int n = 12;
+                        for (int k = 0; k < n; ++k) { const ImVec2 D = At(w * 0.8f * (float(k) + 0.5f) / n, 1.0f), E{ F.x + (D.x - O.x) * 0.9f * Fig / n, F.y + (D.y - O.y) * 0.9f * Fig / n }; if (k == n - 1) Arrow(pD, F, E, A, 2, 6); else pD->AddLine(F, E, A, 2); F = E; }
+                    }
                     if (Q.m_Clips.size() > 1) pD->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.8f, { Q.m_At.x + 0.3f * Fig, Q.m_At.y + 0.2f * Fig }, Col(ImGuiCol_Text, 0.8f), std::to_string(Q.m_Clips.size()).c_str());
                 }
             pD->PopClipRect();

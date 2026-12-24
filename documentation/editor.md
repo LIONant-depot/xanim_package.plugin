@@ -48,8 +48,13 @@ A character that moves by its clips uses these by itself. Heights, speeds, momen
 |---|---|---|
 | Jumps: taking off, stepping off an edge, falling, landing | `RootMotion` = `XYZ` | leaves the floor on the foot that fits, falls as long as the fall lasts, lands by how far he fell, how fast he goes and where he wants to go next |
 | Crouched idle, walk, starts, stops | nothing | uses the low clips while he is asked to go low |
+| Reversals and direction changes facing one way | nothing | facing an opponent, goes back the way he came, or off to a side, with the clip made for it |
+| Loops that go round a curve | nothing | runs or walks round a curve with them, as tightly as they do |
+| Idle variations: clips that stand at both ends and do not loop | nothing | plays one now and then while nothing is asked of him (the character's `Animation/IdleVary`: about how many seconds between them, 0 never) |
 | Climbs and vaults: over it, onto it, up a wall | a `Traverse` marker anywhere in the clip | takes the one that fits the height, the speed and the foot in front |
 | Aiming poses: left, middle and right, by up, level and down (two or more) | an `Aim` marker anywhere in the clip | points where he is told with a mix of them, when the character's `Aim/Poses` is 1 |
+
+Speeds are the loops' own, by direction: with slower clips to the side and back he goes slower that way.
 
 A set without some of them does without: the plain jump, no crouch, no climb.
 
