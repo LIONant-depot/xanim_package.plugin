@@ -213,8 +213,8 @@ namespace xanim_package_editor
             }
             case kind::CLIMB:
             {
-                const auto& T = m_Lofty[std::size_t(c)].m_Over; if (!m_Lofty[std::size_t(c)].m_bTall) return "Compile the package to measure it"; if (!T.valid()) return m_Lofty[std::size_t(c)].m_Low < -0.3f ? "It ends below where it began: the game does not use it yet" : "No hand or foot of it finds an edge: the game does not use it";
-                return std::format("Goes {} something {:.2f} m high, coming at {:.1f} m/s; {:.2f} s", T.m_bOnto ? "onto" : "over", T.m_Height, T.m_Speed, L);
+                const auto& T = m_Lofty[std::size_t(c)].m_Over; if (!m_Lofty[std::size_t(c)].m_bTall) return "Compile the package to measure it"; if (!T.valid()) return "No hand or foot of it finds an edge: the game does not use it";
+                return std::format("Goes {} something {:.2f} m high{}, coming at {:.1f} m/s; {:.2f} s", T.m_bOnto ? "onto" : "over", T.m_Height, T.m_bFalls ? " with a drop behind it" : "", T.m_Speed, L);
             }
             case kind::AIM:
                 for (const auto& A : m_Aim.m_Poses) if (A.m_Clip == c)
@@ -315,10 +315,10 @@ namespace xanim_package_editor
         // A jump's or a climb's tile: how high it goes over the floor, and what it goes onto or over
         void Loft(ImDrawList* pD, const xanim_package::anim_package& Pkg, int c, float t, ImVec2 P, float Tile) const
         {
-            const auto& L = m_Lofty[std::size_t(c)]; const float Tall = L.m_Top - L.m_Low, Span = std::min(Tall, 2.0f * m_Figure), k = Tile * 0.82f / (m_Figure + Span), y0 = P.y + Tile * 0.94f; const bool bFromTop = L.m_Air.leaves() && !L.m_Air.m_bLands;      // (a long fall: the part next to the floor it knows)
+            const auto& L = m_Lofty[std::size_t(c)]; const float Tall = L.m_Top - L.m_Low, Span = std::min(Tall, 2.0f * m_Figure), k = Tile * 0.82f / (m_Figure + Span), y0 = P.y + Tile * 0.94f; const bool bFromTop = (L.m_Air.leaves() && !L.m_Air.m_bLands) || L.m_Over.m_bFalls;      // (a long fall: the part next to the floor it knows)
             const auto Up = [&](float y) { return bFromTop ? Span - std::min(L.m_Top - y, Span) : std::min(y - L.m_Low, Span); }; const auto X = [&](float d) { return P.x + Tile * (L.m_Far > 0.3f * m_Figure ? 0.22f + 0.56f * std::clamp(d / L.m_Far, 0.0f, 1.0f) : 0.5f); };
             const auto At = [&](float s) { const auto R = xanimation::RootMotionAt(Pkg, c, s); return ImVec2(X(std::hypot(R.m_X, R.m_Z)), y0 - k * Up(R.m_Y)); }; const ImU32 Faint = ImGui::GetColorU32(ImGuiCol_Text, 0.3f);
-            if (const auto& T = L.m_Over; T.valid()) { const float x = X(T.m_HandAhead), y = y0 - k * Up(T.m_Height); if (T.m_bOnto) pD->AddRectFilled({ x, y }, { P.x + Tile, y0 }, Faint); else pD->AddRectFilled({ x - Tile * 0.04f, y }, { x + Tile * 0.04f, y0 }, Faint); }
+            if (const auto& T = L.m_Over; T.valid()) { const float x = X(T.m_HandAhead), y = y0 - k * Up(T.m_Height); if (T.m_bOnto) pD->AddRectFilled({ x, y }, { P.x + Tile, y0 }, Faint); else pD->AddRectFilled({ x - Tile * 0.04f, y }, { x + Tile * 0.04f, y0 }, Faint); if (T.m_bFalls) pD->AddRectFilled({ P.x, y0 - k * Up(0) }, { x - Tile * 0.04f, y0 }, Faint); }
             else if (L.m_Air.leaves() || L.m_Air.m_bLands)      // (the floor it leaves, the floor it comes down on)
             {
                 const float End = Seconds(Pkg, c); if (L.m_Air.leaves()) { const ImVec2 A = At(0), B = At(L.m_Air.m_Leave); pD->AddLine({ P.x + 2, A.y }, { std::max(B.x, A.x + Tile * 0.08f), A.y }, Faint, 2); }
@@ -420,11 +420,11 @@ namespace xanim_package_editor
                 {
                     const float Tile = ImGui::GetFontSize() * 5.5f, W = ImGui::GetContentRegionAvail().x; const int nCol = std::max(1, int(W / (Tile + 4))); int i = 0;
                     std::vector<const xanimation::clip_spot*> Shown; for (const auto& S : m_Map.m_Spots) if (S.m_Kind == m_Show) Shown.push_back(&S);
-                    std::ranges::stable_sort(Shown, {}, [&](const auto* p)      // (what is alike side by side: jumps, falls, landings; onto, over; the lower and the slower first)
+                    std::ranges::stable_sort(Shown, {}, [&](const auto* p)      // (what is alike side by side: jumps, falls, landings; onto, over, over with a drop behind; the lower and the slower first)
                     {
                         const auto& L = m_Lofty[std::size_t(p->m_Clip)]; const auto& A = L.m_Air; const auto& T = L.m_Over;
                         if (m_Show == kind::JUMP) return std::pair<int, float>(A.m_bRises ? 0 : A.m_bDrops ? 1 : A.m_bFalls ? 2 : A.m_bLands ? 3 : 4, A.leaves() ? std::hypot(A.m_VelLeave.m_X, A.m_VelLeave.m_Z) : std::hypot(A.m_VelLand.m_X, A.m_VelLand.m_Z));
-                        if (m_Show == kind::CLIMB) return std::pair<int, float>(!T.valid() ? 2 : T.m_bOnto ? 0 : 1, 100 * std::round(10 * T.m_Height) + T.m_Speed);
+                        if (m_Show == kind::CLIMB) return std::pair<int, float>(!T.valid() ? 3 : T.m_bOnto ? 0 : T.m_bFalls ? 2 : 1, 100 * std::round(10 * T.m_Height) + T.m_Speed);
                         return std::pair<int, float>(m_Show == kind::STAND && !m_Clips[std::size_t(p->m_Clip)].m_bLoop, 0.0f);
                     });
                     // (the words every name here begins with say nothing: the ones that differ are read in the little room there is)

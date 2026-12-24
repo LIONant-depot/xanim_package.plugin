@@ -57,7 +57,7 @@ A character that moves by its clips uses these by itself. Heights, speeds, momen
 | Reversals and direction changes facing one way | nothing | facing an opponent, goes back the way he came, or off to a side, with the clip made for it |
 | Loops that go round a curve | nothing | runs or walks round a curve with them, as tightly as they do |
 | Idle variations: clips that stand at both ends and do not loop | nothing | plays one now and then while nothing is asked of him (the character's `Animation/IdleVary`: about how many seconds between them, 0 never) |
-| Climbs and vaults: over it, onto it, up a wall | nothing | takes the one that fits the height, the speed and the foot in front |
+| Climbs and vaults: over it, onto it, up a wall, over it with a drop behind (the clip ends falling) | nothing | takes the one that fits the height, the speed, the foot in front and what is behind; into a drop, it falls on by the physics and lands with a landing clip |
 | Aiming poses: left, middle and right, by up, level and down (three or more, dropped together) | nothing | points where he is told with a mix of them, when the character's `Aim/Poses` is 1 |
 
 Speeds are the loops' own, by direction: with slower clips to the side and back he goes slower that way.
