@@ -1210,7 +1210,52 @@ namespace xanim_package_compiler
             // Only the frames he stands in count (hips above 0.6 of their height at rest): lying, an ankle is lower than any standing one, and a get-up from the back came out 13 cm
             // in the air (2026-12-23). None such: all frames
             // XLION_RETARGET_GROUND=0: off
-            if (const char* e = std::getenv("XLION_RETARGET_GROUND"); !(e && *e == '0') && nFrames > 0)
+            // THE FEET'S HEIGHT (2026-12-24): the turns are copied, and on legs of other proportions a bent leg's foot then ends at another height: 1-2 cm in the floor crouched, 4 in a
+            // landing, 8 in a roll. Each sole is put as high over the floor as the source's (KeepFootHeights), and the floor is where the source stands, not its lowest foot (a man who
+            // rolls over his ankle had the whole clip 18 cm up). Standing near the clip's own zero, or never standing at all (a fall, a jump), the clip stays where it was made.
+            // XLION_RETARGET_FEET=0: off, the rule below as before
+            bool bFloor = false, bFeet = false;
+            if (const char* e = std::getenv("XLION_RETARGET_FEET"); !(e && *e == '0') && nFrames > 1 && Ctx.m_Retargeter.hipScale() > 0)
+            {
+                bFeet = true; const auto& Sk0 = Ctx.m_Mapping.m_Source; const auto& Dk0 = Ctx.m_Mapping.m_Destination; const auto& Map = Ctx.m_Mapping.m_Auto.m_Map; const float Scale = Ctx.m_Retargeter.hipScale();
+                std::vector<xmath::fquat> R0; std::vector<xmath::fvec3> SRest0, DRest0, Ws;
+                xanimation::details::WorldRP({ std::span<const std::int32_t>(Sk0.m_Parent) }, Ctx.m_Mapping.m_SourceCalibration, R0, SRest0); for (auto& P : SRest0) P = Map.m_Registration * P;
+                xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, Ctx.m_Mapping.m_DestinationCalibration, R0, DRest0);
+                struct leg { int m_Foot = -1, m_Toe = -1, m_DToe = -1; xanimation::leg_chain m_To; }; std::vector<leg> Legs;
+                for (const auto& Row : Ctx.m_Mapping.m_Auto.m_Rows)
+                {
+                    if (Row.m_Slot != xanimation::bone_slot::FOOT || Row.m_Side == xanimation::bone_side::NONE || Row.m_Source < 0 || Row.m_Target < 0) continue;
+                    leg L; L.m_Foot = Row.m_Source; L.m_To.m_Foot = Row.m_Target;
+                    for (const auto& R2 : Ctx.m_Mapping.m_Auto.m_Rows) if (R2.m_Side == Row.m_Side && R2.m_Source >= 0 && R2.m_Target >= 0)
+                    {
+                        if (R2.m_Slot == xanimation::bone_slot::THIGH) L.m_To.m_Thigh = R2.m_Target; else if (R2.m_Slot == xanimation::bone_slot::CALF) L.m_To.m_Calf = R2.m_Target;
+                        else if (R2.m_Slot == xanimation::bone_slot::TOE && L.m_Toe < 0) { L.m_Toe = R2.m_Source; L.m_DToe = R2.m_Target; }
+                    }
+                    Legs.push_back(L);
+                }
+                std::vector<std::vector<xmath::fvec3>> Feet(Legs.size()); std::vector<std::vector<float>> Soles(Legs.size());
+                const float Hs0 = Map.m_SrcHips >= 0 ? xanimation::details::HipHeight(SRest0, Map.m_SrcHips) : 0.0f; std::vector<char> Stands;
+                for (int f = 0; f < nFrames && !Legs.empty(); ++f)
+                {
+                    xanimation::pose P; P.resize(nSrc); for (int s = 0; s < nSrc; ++s) P.set(s, Frames[static_cast<std::size_t>(f) * nSrc + s]);
+                    xanimation::details::WorldRP({ std::span<const std::int32_t>(Sk0.m_Parent) }, P, R0, Ws); for (auto& V : Ws) V = Map.m_Registration * V;
+                    float Low = 1e30f; for (const auto& L : Legs) Low = std::min(Low, Ws[std::size_t(L.m_Foot)].m_Y); Stands.push_back(Map.m_SrcHips >= 0 && Ws[std::size_t(Map.m_SrcHips)].m_Y - Low > 0.3f * Hs0);      // (his hips over his feet: a man sitting on his heels too, a lying one not)
+                    for (std::size_t l = 0; l < Legs.size(); ++l) { Feet[l].push_back(Ws[std::size_t(Legs[l].m_Toe >= 0 ? Legs[l].m_Toe : Legs[l].m_Foot)]); Soles[l].push_back(xanimation::SoleHeight(Ws, SRest0, Legs[l].m_Foot, Legs[l].m_Toe)); }
+                }
+                int iDRoot = -1; for (int d = 0; d < nDst; ++d) if (Dk0.m_Parent[std::size_t(d)] < 0) { iDRoot = d; break; }
+                const auto Floor = Legs.size() >= 2 && iDRoot >= 0 ? xanimation::FloorOfClip(Feet, Soles, float(Raw.m_Anim.m_FPS), Hs0, Stands) : std::optional<float>{};
+                if (Floor && std::fabs(*Floor) < 0.2f * Hs0) { bFloor = true; if (std::fabs(*Floor) >= xanimation::k_FloorAsMade * Hs0) for (int f = 0; f < nFrames; ++f) Baked[static_cast<std::size_t>(f) * nDst + iDRoot].m_Position.m_Y -= *Floor * Scale; }
+                float Was = 0; int nSet = 0;
+                for (std::size_t l = 0; l < Legs.size(); ++l)
+                {
+                    std::vector<float> Want(Soles[l]); for (auto& v : Want) v -= bFloor ? *Floor : 0.0f; const auto Weight = xanimation::FloorWeights(Feet[l], Want, float(Raw.m_Anim.m_FPS), Hs0); for (auto& v : Want) v *= Scale;
+                    const auto Res = xanimation::KeepFootHeights(Baked, nDst, Dk0.m_Parent, DRest0, Legs[l].m_To, Legs[l].m_DToe, Want, Weight); Was = std::max(Was, Res.m_Before); nSet += Res.m_nFrames;
+                    if (!Res.m_bOk) LogMessage(xresource_pipeline::msg_type::WARNING, "Retarget feet: a leg that is not thigh -> calf -> foot in the destination: its foot's height is not kept");
+                }
+                LogMessage(xresource_pipeline::msg_type::INFO, std::format("Retarget feet [{}] of {}: {}; the soles kept at the source's height, off by {:.4f} at most ({} frames of legs)", Raw.m_Anim.m_Name, xstrtool::To(Raw.m_SourceFile)
+                    , bFloor ? std::format("the source stands {:.4f} over its rest", *Floor) : std::string("no foot is down in the source"), Was, nSet));
+            }
+            if (const char* e = std::getenv("XLION_RETARGET_GROUND"); !bFeet && !(e && *e == '0') && nFrames > 0)
             {
                 const auto& Dk0 = Ctx.m_Mapping.m_Destination; std::vector<xmath::fquat> Rr0; std::vector<xmath::fvec3> DRest0;
                 xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, Ctx.m_Mapping.m_DestinationCalibration, Rr0, DRest0);
@@ -1393,34 +1438,17 @@ namespace xanim_package_compiler
             const float RootDist = std::hypot(RootDir[0], RootDir[1]), Dur = float(nF - 1) / std::max(1.0f, static_cast<float>(Raw.m_Anim.m_FPS));
             if (RootDist > 1e-4f) { RootDir[0] /= RootDist; RootDir[1] /= RootDist; }
             double SlideAlong = 0, ContactT = 0;
+            std::vector<float> RootY; for (const auto& V : Feet(0)) RootY.push_back(V.m_Y);      // (the root's height: a clip that ends on another floor, or falling, has its feet down on its own)
             for (std::size_t l = 0; l < Rig.m_Legs.size(); ++l)
             {
                 const auto& Lg = Rig.m_Legs[l];
                 auto F = Feet(Lg.m_Foot);
                 const auto C = xanimation::FindContacts(F, Fps);
-                // (the contacts as EVENTS: FindContacts' speed is a central difference, so the frame a foot lands on still reads the last of its
-                // swing and the contact starts a frame late and ends a frame early - at 30 fps the lock took 0.05 s after touch-down and let go
-                // 0.02-0.08 s before lift-off (R2c, 2026-12-21). Here a STEP between two frames is planted when both are low and the foot moved
-                // slowly over it; a contact is a run of planted steps and owns the frames at both of its ends)
+                // (the contacts as EVENTS: FindPlanted. By the ankle alone the contact ended as the heel rose 5 cm, and the foot a body turned on was let go of: SmokeTests Run_Turn180, planted to
+                // 0.53 s in the recording, marked to 0.23 s)
                 {
-                    const xanimation::contact_params Cfg{}; std::vector<xanimation::contact_interval> Ce;
-                    float Low = F[0].m_Y; for (const auto& V : F) Low = std::fmin(Low, V.m_Y);
-                    auto Heel = [&](int f) { const auto D = F[static_cast<std::size_t>(f) + 1] - F[static_cast<std::size_t>(f)]; return F[static_cast<std::size_t>(f)].m_Y - Low <= Cfg.m_MaxHeight && F[static_cast<std::size_t>(f) + 1].m_Y - Low <= Cfg.m_MaxHeight && std::sqrt(D.m_X * D.m_X + D.m_Y * D.m_Y + D.m_Z * D.m_Z) * Fps <= Cfg.m_MaxSpeed; };
-                    // (THE BALL: heel up, the foot still stands on its ball - all of a push-off, and the whole of a pivot. By the ankle alone the contact ended as the
-                    // heel rose 5 cm, and the foot a body turned on was let go of: SmokeTests Run_Turn180, planted to 0.53 s in the recording, marked to 0.23 s)
                     int iBall = -1; for (int b = 0; b < nB && iBall < 0; ++b) if (Parents[b] == Lg.m_Foot) iBall = b;
-                    const auto Bl = iBall >= 0 ? Feet(iBall) : F; float LowB = Bl[0].m_Y; for (const auto& V : Bl) LowB = std::fmin(LowB, V.m_Y);
-                    int nBall = 0;
-                    auto Ball = [&](int f) { const auto D = Bl[static_cast<std::size_t>(f) + 1] - Bl[static_cast<std::size_t>(f)]; return iBall >= 0 && Bl[static_cast<std::size_t>(f)].m_Y - LowB <= 0.03f && Bl[static_cast<std::size_t>(f) + 1].m_Y - LowB <= 0.03f && D.Length() * Fps <= Cfg.m_MaxSpeed; };
-                    auto Planted = [&](int f) { if (Heel(f)) return true; if (!Ball(f)) return false; ++nBall; return true; };
-                    for (int f = 0, Start = -1; f < nF; ++f)
-                    {
-                        const bool b = f < nF - 1 && Planted(f);
-                        if (b && Start < 0) Start = f;
-                        // (LANDING, 2026-12-21 night: the frame the foot comes down on is the contact's - low already, still moving its last
-                        // centimetres; started a frame later the lock took 0.03 s after touch-down and 44-65 % of the planted slide left was before it)
-                        if (!b && Start >= 0) { if (f - Start >= 2) Ce.push_back({ Start > 0 && F[static_cast<std::size_t>(Start) - 1].m_Y - Low <= Cfg.m_MaxHeight ? Start - 1 : Start, f, 0.0f }); Start = -1; }
-                    }
+                    int nBall = 0; const auto Ce = xanimation::FindPlanted(F, iBall >= 0 ? Feet(iBall) : std::vector<xmath::fvec3>{}, RootY, Fps, {}, &nBall);
                     if (nBall) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} - {} planted frames held by the ball of the foot (heel up)", Raw.m_Anim.m_Name, l, nBall));
                     Raw.m_AutoContacts.push_back({ std::string(Names[static_cast<std::size_t>(Lg.m_Foot)]), Ce }); Raw.m_ContactFps = Fps;
                 }
