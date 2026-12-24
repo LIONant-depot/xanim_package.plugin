@@ -6174,16 +6174,20 @@ namespace xanim_package_editor
             const auto Uses = [&](std::uint64_t R) { int n = 0; for (const auto& S : pDesc->m_ImportSources) n += S.bAsset() && S.m_Retarget.m_Instance.m_Value == R; return n; };
             const auto RootFrom = [&](std::uint64_t R) { int n = 0; for (const auto& S : pDesc->m_ImportSources) if (S.bAsset() && S.m_Retarget.m_Instance.m_Value == R) n += S.m_RootMotionFrom == xanim_package_desc::root_motion_from::ROOT_BONE ? 1 : -1; return n > 0 ? xanim_package_desc::root_motion_from::ROOT_BONE : xanim_package_desc::root_motion_from::BODY; };
             std::set<std::string> Taken; for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) Taken.insert(C.m_Name);
-            std::vector<xanim_package_desc::import_source> New; std::vector<std::string> Strange; int Had = 0, nClips = 0;
+            std::set<std::uint64_t> RootWalks; std::vector<xanim_package_desc::import_source> New; std::vector<std::string> Strange; int Had = 0, nClips = 0;
             for (const auto& File : Files)
             {
                 std::error_code Ec; const auto Rel = std::filesystem::relative(File, Project, Ec).wstring(); if (Ec || Rel.starts_with(L"..")) { Strange.push_back(File.filename().string() + " is outside the project"); continue; }
                 if (std::ranges::any_of(pDesc->m_ImportSources, [&](const auto& S) { return S.bAsset() && _wcsicmp(S.m_Path.c_str(), Rel.c_str()) == 0; })) { ++Had; continue; }
-                const auto Names = add_clips::Read(File); const add_clips::way_in* pWay = nullptr; float Best = 0.6f; int BestUses = -1;
-                for (const auto& W : Ways) if (const float f = add_clips::Fits(Names, W.m_Bones); f > Best + 0.02f || (f > Best - 0.02f && Uses(W.m_Retarget) > BestUses)) { Best = std::max(Best, f); BestUses = Uses(W.m_Retarget); pWay = &W; }
+                const auto Names = add_clips::Read(File); const add_clips::way_in* pWay = nullptr; float Best = 0; int BestUses = -1;
+                for (const auto& W : Ways) if (add_clips::Fits(Names, W.m_Bones) > 0.6f)      // (the most alike; of equals the one whose skeleton came from the same folder, then the one used most here)
+                {
+                    const float f = add_clips::Alike(Names, W.m_Bones); const int n = Uses(W.m_Retarget) + (!W.m_Folder.empty() && W.m_Folder == std::filesystem::path(File).lexically_normal().parent_path() ? 100000 : 0);
+                    if (f > Best + 0.005f || (f > Best - 0.005f && n > BestUses)) { Best = std::max(Best, f); BestUses = n; pWay = &W; }
+                }
                 if (!pWay) { Strange.push_back(File.filename().string()); continue; }
                 auto& S = New.emplace_back(); S.m_Path = Rel; S.m_Kind = pWay->m_Retarget ? xanim_package_desc::import_kind::DIFFERENT_SKELETON_ASSET : xanim_package_desc::import_kind::SAME_SKELETON_ASSET;
-                S.m_Retarget.m_Instance.m_Value = pWay->m_Retarget; S.m_RootMotionFrom = RootFrom(pWay->m_Retarget);
+                S.m_Retarget.m_Instance.m_Value = pWay->m_Retarget; S.m_RootMotionFrom = RootFrom(pWay->m_Retarget); if (Names.m_bRootWalks) RootWalks.insert(pWay->m_Retarget);
                 const auto Stem = xstrtool::To(File.stem().wstring());
                 for (const auto& T : Names.m_Takes)
                 {
@@ -6192,6 +6196,7 @@ namespace xanim_package_editor
                 }
                 nClips += int(S.m_Clips.size());
             }
+            for (auto& S : New) if (RootWalks.contains(S.m_Retarget.m_Instance.m_Value) && !Uses(S.m_Retarget.m_Instance.m_Value)) S.m_RootMotionFrom = xanim_package_desc::root_motion_from::ROOT_BONE;      // (their maker says where the character goes: one of them tells for the set, a turn on the spot does not go anywhere)
             std::string Left; if (Had) Left += std::format("; {} already here", Had); if (!Strange.empty()) Left += std::format("; {} for a body this project has no Retarget from: {}{}", Strange.size(), Strange.front(), Strange.size() > 1 ? "..." : "");
             if (New.empty()) return Say("nothing new" + Left);
             std::vector<std::wstring> Added; for (const auto& S : New) Added.push_back(S.m_Path); const auto nFiles = New.size();
@@ -6208,7 +6213,7 @@ namespace xanim_package_editor
             auto* pPackage = Package(); auto* pSkeleton = pPackage ? xresource::g_Mgr.getResource(m_SkeletonRef) : nullptr; if (!pSkeleton) return;
             const auto SD = xanimation::MakeSkeleton(*pSkeleton); if (!SD.m_Warp.valid()) { m_AddNote = "added; this skeleton's legs were not found, so what each clip is has to be set by hand"; m_bAddFailed = true; return; }
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), SD.m_Rest, W); const float Stand = W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y;
-            int nLoops = 0, nMoves = 0, nActions = 0;
+            int nLoops = 0, nMoves = 0, nActions = 0, nLegs = 0, nWild = 0;
             const auto E = DirectOneStep("What the new clips are", [&](desc& D) -> std::string
             {
                 struct row { xanim_package_desc::clip* m_pC; xanimation::clip_guess m_G; int m_i; }; std::vector<row> Rows;
@@ -6219,6 +6224,7 @@ namespace xanim_package_editor
                         if (M.m_Length <= 0.15f || (S.m_Clips.size() > 1 && G.m_Far < 1e-4f * Stand && G.m_Travel < 1e-4f * Stand)) { C.m_bDelete = true; continue; }      // (a bind pose among a file's takes, not a motion: left out, its box brings it back)
                         Rows.push_back({ &C, G, i });
                     }
+                for (const auto& R : Rows) if (!R.m_G.m_bAction) { ++nLegs; nWild += R.m_G.m_Lift > 1.1f * Stand; }      // (a foot over the hips in most of the walking: a wrong skeleton match)
                 for (const auto& R : Rows)
                 {
                     const auto& G = R.m_G; std::printf("[ClipGuess] %s: %s | ends %.3f apart, a frame %.3f, far %.2f | speed in %.2f out %.2f, %.2f to %.2f | hips %.2f to %.2f of %.2f | turns %.0f, goes %.2f | feet up to %.2f\n", R.m_pC->m_Name.c_str()
@@ -6240,6 +6246,7 @@ namespace xanim_package_editor
                 if (nSided && nPaired * 4 >= nSided * 3) for (auto& R : Rows) R.m_pC->m_bMirrorable = false;
                 return {};
             });
+            if (nLegs > 2 && nWild * 2 > nLegs) { m_AddNote = "added, but the legs go where legs do not: the Retarget chosen for these files (Description, ImportSources) is made for another body"; m_bAddFailed = true; return; }
             if (!E.empty() && E != "no change") { m_AddNote = "added, but what each clip is could not be set: " + E; m_bAddFailed = true; return; }
             m_AddNote = std::format("added: {} loops, {} starts, stops and turns, {} actions", nLoops, nMoves, nActions);
             if (E.empty()) { (void)m_Undo.Query("Save"); (void)m_Undo.Query("Compile"); }

@@ -6,6 +6,9 @@
 // compile (xanimation_clip_guess.h). So the person drops files and names nothing.
 #include "plugins/xretarget.plugin/source/xretarget_descriptor.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
 #include <cwctype>
 #include <filesystem>
 #include <format>
@@ -17,7 +20,7 @@
 
 namespace xanim_package_editor::add_clips
 {
-    struct file_names { std::set<std::string> m_Nodes; std::vector<std::string> m_Takes; };
+    struct file_names { std::set<std::string> m_Nodes; std::vector<std::string> m_Takes; bool m_bRootWalks = false; };      // (RootWalks: a root of its own, on the floor, that goes where the character goes)
 
     inline bool isAnimationFile(const std::filesystem::path& P) noexcept
     {
@@ -45,6 +48,12 @@ namespace xanim_package_editor::add_clips
                 const std::size_t a = i + std::string_view(pKey).size(), b = S.find_first_of("\r\n", a); auto Name = S.substr(a, b - a); while (!Name.empty() && Name.back() == ' ') Name.pop_back(); N.m_Nodes.insert(std::move(Name));
             }
             N.m_Takes.push_back("Motion");
+            if (const auto m = S.find("Frame Time:"); m != std::string::npos)      // (the first three numbers of a frame: the root's place)
+            {
+                const auto Root = [&](std::size_t Line) { std::array<float, 3> V{}; char* p = S.data() + Line; for (auto& v : V) v = std::strtof(p, &p); return V; };
+                const auto First = S.find('\n', m) + 1; auto Last = S.find_last_not_of(" \r\n"); Last = Last == std::string::npos ? First : S.rfind('\n', Last) + 1;
+                const auto a = Root(First), b = Root(std::max(First, Last)); const float Gone = std::hypot(b[0] - a[0], b[2] - a[2]); N.m_bRootWalks = Gone > 1e-3f && std::max(std::fabs(a[1]), std::fabs(b[1])) < 0.02f * Gone;
+            }
         }
         else if (S.starts_with("Kaydara FBX Binary"))      // an object's name is written "<name>\0\1<class>"
         {
@@ -61,6 +70,12 @@ namespace xanim_package_editor::add_clips
         return N;
     }
 
+    // How alike the bones are, 0..1: those both have over those either has. (Of two skeletons a file has every bone of, the one that knows more of the file's is its own)
+    inline float Alike(const file_names& N, const std::vector<std::string>& Bones) noexcept
+    {
+        int n = 0; for (const auto& B : Bones) n += N.m_Nodes.contains(B); return float(n) / float(std::max<std::size_t>(1, Bones.size() + N.m_Nodes.size() - std::size_t(n)));
+    }
+
     // How much of a skeleton a file has, 0..1
     inline float Fits(const file_names& N, const std::vector<std::string>& Bones) noexcept
     {
@@ -68,7 +83,7 @@ namespace xanim_package_editor::add_clips
     }
 
     // The way a file comes into the package: as it is (no Retarget) or through one of the project's Retargets
-    struct way_in { std::uint64_t m_Retarget = 0; std::vector<std::string> m_Bones; };
+    struct way_in { std::uint64_t m_Retarget = 0; std::vector<std::string> m_Bones; std::filesystem::path m_Folder; };      // (Folder: where the file is that its skeleton was made from)
 
     // Every way into a package on this skeleton: the skeleton itself first, then the project's Retargets that end on it
     inline std::vector<way_in> WaysIn(const std::filesystem::path& Project, std::uint64_t Skeleton)
@@ -79,13 +94,19 @@ namespace xanim_package_editor::add_clips
             for (std::string L; std::getline(F, L);) if (L.find("/Name\"") != std::string::npos) if (const auto a = L.find('"', L.find(";string")), b = L.rfind('"'); a != std::string::npos && b > a) Out.push_back(L.substr(a + 1, b - a - 1));
             return Out;
         };
-        std::vector<way_in> Out; Out.push_back({ 0, Bones(Skeleton) }); std::error_code Ec;
+        const auto Folder = [&](std::uint64_t Id)
+        {
+            std::ifstream F(Project / std::format(L"Descriptors/Skeleton/{:02X}/{:02X}/{:X}.desc/Descriptor.txt", Id & 0xff, (Id & 0xff00) >> 8, Id));
+            for (std::string L; std::getline(F, L);) if (L.find("Skeleton/ImportAsset\"") != std::string::npos) if (const auto a = L.find('"', L.find(";wstring")), b = L.rfind('"'); a != std::string::npos && b > a) return (Project / std::filesystem::path(L.substr(a + 1, b - a - 1))).lexically_normal().parent_path();
+            return std::filesystem::path{};
+        };
+        std::vector<way_in> Out; Out.push_back({ 0, Bones(Skeleton), Folder(Skeleton) }); std::error_code Ec;
         for (std::filesystem::recursive_directory_iterator It(Project / L"Descriptors/Retarget", std::filesystem::directory_options::skip_permission_denied, Ec), End; !Ec && It != End; It.increment(Ec))
         {
             if (It->path().filename() != L"Descriptor.txt") continue;
             xretarget_desc::descriptor R; xproperty::settings::context C{}; if (auto Err = R.Serialize(true, It->path().wstring(), C); Err || R.m_Source.empty() || R.m_Destination.m_Instance.m_Value != Skeleton) continue;
             std::uint64_t Id = 0; try { Id = std::stoull(It->path().parent_path().stem().wstring(), nullptr, 16); } catch (...) { continue; }
-            Out.push_back({ Id, Bones(R.m_Source.m_Instance.m_Value) });
+            Out.push_back({ Id, Bones(R.m_Source.m_Instance.m_Value), Folder(R.m_Source.m_Instance.m_Value) });
         }
         return Out;
     }
