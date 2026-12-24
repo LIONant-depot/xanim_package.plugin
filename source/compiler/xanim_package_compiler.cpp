@@ -10,6 +10,7 @@
 #include "../xanim_package_descriptor.h"
 #include "plugins/xretarget.plugin/source/xretarget_mapping.h"
 #include "dependencies/xAnimation/source/xanimation.h"
+#include "dependencies/xAnimation/source/retarget/xanimation_on_the_spot.h"
 #include "plugins/xskeleton.plugin/source/xskeleton_joint_evidence.h"
 #include "../xanim_package_layers.h"
 #include "../xanim_package.h"
@@ -42,6 +43,7 @@ namespace xanim_package_compiler
             struct auto_contacts { std::string m_Foot; std::vector<xanimation::contact_interval> m_C; };
             std::vector<auto_contacts> m_AutoContacts;
             float          m_ContactFps = 0;
+            xmath::fvec3   m_Spot{ 0, 0, 0 };              // made on the spot, as on a treadmill: how fast its standing feet say it goes (skeleton units a second; zero: it does not walk on the spot)
         };
 
         // The Retarget of an import source: its descriptor read (which reads both skeletons' bone manifests), the mapping resolved and the retargeter made.
@@ -108,7 +110,10 @@ namespace xanim_package_compiler
 
                 const auto Path = std::format(L"{}/{}", m_ProjectPaths.m_Project, Source.m_Path);
                 if (auto Err = Importer.Import(Path, Settings); Err)
+                {
+                    LogMessage(xresource_pipeline::msg_type::ERROR, std::format("'{}' could not be read: no clip of it can be made (its line above says why)", xstrtool::To(Source.m_Path)));
                     return xerr::create_f<state, "Failed to import an animation source">(Err);
+                }
 
                 for (auto& Anim : AnimList)
                     m_RawClips.push_back(raw_clip{ .m_Anim = std::move(Anim), .m_SourceFile = Source.key() });
@@ -625,7 +630,8 @@ namespace xanim_package_compiler
                             const auto R0i = AllKeyFrames[KeyFrameBase + iSkelRoot].m_Position;
                             const bool bInPlaceOff = Far <= 0.05f && xmath::fvec3(H0.m_X - R0i.m_X, 0, H0.m_Z - R0i.m_Z).Length() > 0.1f;
                             if (bInPlaceOff) for (auto& Tv : Travel) Tv = xmath::fvec3(0, 0, 0);
-                            if (Far > 0.05f || bInPlaceOff)
+                            const bool bSpot = Raw.m_Spot.LengthSq() > 0;      // (made on the spot: the root goes as its feet say; the pose stays as it is, but for where the hips stand)
+                            if (Far > 0.05f || bInPlaceOff || bSpot)
                             {
                                 // (moved back below the root: the root's child on the hips' chain. Moving the root itself left the root bone a
                                 // clip's travel away from the character - skin weighted to it stretched there: C70, the 'wrong-way shadow' wedge)
@@ -638,8 +644,9 @@ namespace xanim_package_compiler
                                 LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': the hips start {:.2f} units off the root (x {:.2f}, z {:.2f}): taken out of the pose", CompiledName, Off0.Length(), Off0.m_X, Off0.m_Z));
                                 for (int f = 0; f < OutFrames; ++f)
                                 {
+                                    const auto Mv = (bSpot ? xmath::fvec3(0, 0, 0) : Travel[f]) + Off0;
+                                    if (bSpot) Travel[f] = Raw.m_Spot * (float(f) / float(FinalFPS));
                                     AllRootMotion[RootMotionBase + f] = Travel[f];
-                                    const auto Mv = Travel[f] + Off0;
                                     auto& K = AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + iBack];
                                     if (iBack == iSkelRoot) { K.m_Position -= Mv; continue; }
                                     const auto& R = AllKeyFrames[KeyFrameBase + static_cast<std::size_t>(f) * nSkelBones + iSkelRoot];
@@ -647,7 +654,7 @@ namespace xanim_package_compiler
                                     K.m_Position -= xmath::fvec3(L.m_X / R.m_Scale.m_X, L.m_Y / R.m_Scale.m_Y, L.m_Z / R.m_Scale.m_Z);
                                 }
                                 Out.m_LoopDisplacement = Travel[OutFrames - 1];
-                                LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': the root bone stays; root motion from the hips ('{}'): {:.2f} units over the clip, the root moved back by it", CompiledName, Names[iHips], Travel[OutFrames - 1].Length()));
+                                LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': the root bone stays; root motion from the {} ('{}'): {:.2f} units over the clip{}", CompiledName, bSpot ? "feet: it is made on the spot" : "hips", Names[iHips], Travel[OutFrames - 1].Length(), bSpot ? "" : ", the root moved back by it"));
                             }
                         }
                     }
@@ -1013,10 +1020,14 @@ namespace xanim_package_compiler
                     {
                         const float T = float(OutFrames) / FinalFPS, Shift = float(First) / FinalFPS, Half = 0.5f / FinalFPS;
                         const auto* pE = pAllEvents->data() + Out.m_iFirstEvent;
-                        std::vector<xanim_package::event> In, Outside;
+                        std::vector<xanim_package::event> In, Outside, Down;
                         for (std::uint32_t q = 0; q < Out.m_nEvents; ++q)
                         {
                             auto E = pE[q]; const float t = E.m_Time - Shift;
+                            // (a foot down: as much of it as the pass has. Brought in whole at its phase, one that began before the cut was marked from the pass's last frames on, past its end: a stand's feet were never
+                            // held, and a step across the seam was let go of as the pass began, 2026-12-24)
+                            if ((E.m_Kind == xanim_package::event_kind::FOOTSTEP || E.m_Kind == xanim_package::event_kind::CONTACT) && E.m_Duration > 0)
+                            { if (t < -Half) E.m_Kind = xanim_package::event_kind::CONTACT; E.m_Time = t; if (xanimation::CutContact(E.m_Time, E.m_Duration, T, Half)) Down.push_back(E); continue; }
                             if (t > -Half && t < T + Half) { E.m_Time = t >= T - Half ? 0.0f : std::max(0.0f, t); E.m_Duration = std::min(E.m_Duration, T); In.push_back(E); }
                             else { float u = std::fmod(t, T); if (u < 0) u += T; if (u > T - Half) u = 0; E.m_Time = u; E.m_Duration = std::min(E.m_Duration, T); Outside.push_back(E); }
                         }
@@ -1025,6 +1036,9 @@ namespace xanim_package_compiler
                         for (const auto& E : In) if (std::none_of(Keep.begin(), Keep.end(), [&](const auto& K) { return K.m_NameHash == E.m_NameHash && K.m_Kind == E.m_Kind && std::fabs(K.m_Time - E.m_Time) < Half; })) Keep.push_back(E);
                         In = Keep;
                         for (const auto& E : Outside) if (!Near(E, 0.1f * T)) In.push_back(E);
+                        In.insert(In.end(), Down.begin(), Down.end());
+                        if (const auto n = std::count_if(Down.begin(), Down.end(), [](const auto& E) { return E.m_Kind == xanim_package::event_kind::CONTACT && E.m_Time <= 0; }); n)
+                            LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': {} feet are down as the loop begins", CompiledName, n));
                         std::stable_sort(In.begin(), In.end(), [](const auto& a, const auto& b) { return a.m_Time < b.m_Time; });
                         auto First_ = pAllEvents->begin() + static_cast<std::ptrdiff_t>(Out.m_iFirstEvent);
                         pAllEvents->erase(First_, First_ + static_cast<std::ptrdiff_t>(Out.m_nEvents));
@@ -1404,6 +1418,25 @@ namespace xanim_package_compiler
         // of ANY source on this skeleton - each leg's contacts found on the clip itself (low and slow, in hip heights) and its skate logged;
         // with PlantFeet the foot is held over them (xanimation PlantFoot, the same solver the Retarget uses) and measured again. The clip is
         // left in this skeleton's space (its Pre/PostTransform applied, as SkeletonFrames does).
+        // A loop whose file leaves its last step out (it ends on the key before the first comes again) gets it: every bone goes on from the last frame to the first
+        void CloseOpenLoop(raw_clip& Raw, const xskeleton_desc::bone_manifest& Manifest)
+        {
+            const int nB = static_cast<int>(Manifest.m_Bones.size()), nF = Raw.m_Anim.m_nFrames; const std::size_t nRaw = Raw.m_Anim.m_Bone.size(); if (nB == 0 || nF < 4 || nRaw == 0) return;
+            std::vector<std::int32_t> Parents(nB); for (int b = 0; b < nB; ++b) Parents[b] = Manifest.m_Bones[b].m_iParent;
+            const xanimation::skeleton_view SV{ std::span<const std::int32_t>(Parents) }; const auto Frames = SkeletonFrames(Raw, Manifest);
+            const auto At = [&](int f) { xanimation::pose Q; Q.resize(nB); for (int b = 0; b < nB; ++b) Q.set(b, Frames[static_cast<std::size_t>(f) * nB + b]); std::vector<xmath::fquat> R; std::vector<xmath::fvec3> P; xanimation::details::WorldRP(SV, Q, R, P); return P; };
+            const float Out = xanimation::FramesLeftOut(At(0), At(1), At(nF - 2), At(nF - 1)); const int n = static_cast<int>(std::lround(Out)); if (n < 1) return;
+            auto& K = Raw.m_Anim.m_KeyFrame; K.resize(static_cast<std::size_t>(nF) * nRaw);
+            for (int i = 1; i <= n; ++i) for (std::size_t b = 0; b < nRaw; ++b)
+            {
+                const auto A = K[static_cast<std::size_t>(nF - 1) * nRaw + b], B = K[b]; const float w = float(i) / float(n); auto X = B;
+                X.m_Position = A.m_Position + (B.m_Position - A.m_Position) * w; X.m_Scale = A.m_Scale + (B.m_Scale - A.m_Scale) * w; if (i < n) X.m_Rotation = xmath::fquat(A.m_Rotation).SlerpAccurate(xmath::fquat(B.m_Rotation), w).NormalizeCopy();
+                K.push_back(X);
+            }
+            Raw.m_Anim.m_nFrames = nF + n;
+            LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': its file ends {:.1f} frames before it begins again: {} added, going on from its last to its first", Raw.m_Anim.m_Name, Out, n));
+        }
+
         void CleanUpRaw(raw_clip& Raw, const xskeleton_desc::bone_manifest& Manifest, bool bPlant)
         {
             const auto& Bones = Manifest.m_Bones;
@@ -1417,12 +1450,13 @@ namespace xanim_package_compiler
             }
             const xanimation::skeleton_view SV{ std::span<const std::int32_t>(Parents) };
             const auto Roles = xskeleton_desc::ManifestRoles(Manifest, SV, Names, Rest);      // (the skeleton's compiled roles: its limbs)
-            const auto Rig = xskeleton_desc::ManifestRig(SV, Roles, Rest);
+            auto Rig = xskeleton_desc::ManifestRig(SV, Roles, Rest);
             Raw.m_AutoContacts.clear();
             if (!Rig.valid()) return;                                   // (no legs: nothing to plant or measure)
             std::vector<xmath::fquat> R; std::vector<xmath::fvec3> P;
             xanimation::details::WorldRP(SV, Rest, R, P);
-            const float Hip = std::max(P[static_cast<std::size_t>(Rig.m_Hips)].m_Y, 1e-3f);
+            const float Hip = std::max(P[static_cast<std::size_t>(Rig.m_Hips)].m_Y, 1e-3f); const auto RestP = P;
+            xanimation::FindBalls(SV, Rig, RestP);
             auto Frames = SkeletonFrames(Raw, Manifest);
             auto Feet = [&](int Foot)
             {
@@ -1432,9 +1466,18 @@ namespace xanim_package_compiler
             };
             const float Fps = static_cast<float>(std::max(1, Raw.m_Anim.m_FPS));
             bool bChanged = false;
+            // MADE ON THE SPOT: the body walks and stays, the ground goes by under its feet. Everything below is asked of the walk as it is over the ground
+            const auto LowestOf = [&](int Foot) { int Low = Foot; for (int b = 0; b < nB; ++b) { int p = b; while (p >= 0 && p != Foot) p = Parents[p]; if (p == Foot && RestP[static_cast<std::size_t>(b)].m_Y < RestP[static_cast<std::size_t>(Low)].m_Y) Low = b; } return Low; };      // (an animal's foot is the heel, high up: paw and toe hang from it)
+            {
+                std::vector<std::vector<xmath::fvec3>> Low; std::vector<float> RestY; for (const auto& L : Rig.m_Legs) { const int b = LowestOf(L.m_Foot); RestY.push_back(RestP[static_cast<std::size_t>(b)].m_Y / Hip); Low.push_back(Feet(b)); }
+                const auto S = xanimation::TravelOnTheSpot(Low, Feet(Rig.m_Hips), Fps, 1.0f, RestY); Raw.m_Spot = S ? S->m_Velocity * Hip : xmath::fvec3(0, 0, 0);
+                if (S) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': made on the spot - its standing feet go by at {:.2f} units a second ({:.2f} {:.2f}), some foot for {:.0f} % of the clip: that is how fast it goes", Raw.m_Anim.m_Name, Raw.m_Spot.Length(), Raw.m_Spot.m_X, Raw.m_Spot.m_Z, 100 * S->m_Share));
+            }
+            const bool bSpot = Raw.m_Spot.LengthSq() > 0; const auto Over = [&](std::vector<xmath::fvec3> F) { if (bSpot) for (int f = 0; f < nF; ++f) F[static_cast<std::size_t>(f)] += Raw.m_Spot * (float(f) / (Fps * Hip)); return F; };
+            if (bSpot && bPlant) { bPlant = false; LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': PlantFeet skipped (it is made on the spot: its feet slide back under it)", Raw.m_Anim.m_Name)); }
             // ROOT AGAINST FEET (2026-12-21): a travelling clip's planted feet move backward under the body at the body's speed; where the root
             // travels faster or slower than its feet the clip skates whatever the engine does (UAL1 Sprint_Loop: root 8.25 m/s, feet ~5.6)
-            const auto Hp = Feet(Rig.m_Hips);
+            const auto Hp = Over(Feet(Rig.m_Hips));
             float RootDir[2] = { Hp.back().m_X - Hp.front().m_X, Hp.back().m_Z - Hp.front().m_Z };
             const float RootDist = std::hypot(RootDir[0], RootDir[1]), Dur = float(nF - 1) / std::max(1.0f, static_cast<float>(Raw.m_Anim.m_FPS));
             if (RootDist > 1e-4f) { RootDir[0] /= RootDist; RootDir[1] /= RootDist; }
@@ -1443,20 +1486,20 @@ namespace xanim_package_compiler
             for (std::size_t l = 0; l < Rig.m_Legs.size(); ++l)
             {
                 const auto& Lg = Rig.m_Legs[l];
-                auto F = Feet(Lg.m_Foot);
+                auto F = Over(Feet(Lg.m_bToes ? Lg.m_Ball : Lg.m_Foot));      // (an animal stands on its toes: its heel rocks over them)
                 const auto C = xanimation::FindContacts(F, Fps);
                 // (the contacts as EVENTS: FindPlanted. By the ankle alone the contact ended as the heel rose 5 cm, and the foot a body turned on was let go of: SmokeTests Run_Turn180, planted to
                 // 0.53 s in the recording, marked to 0.23 s)
                 {
-                    int iBall = -1; for (int b = 0; b < nB && iBall < 0; ++b) if (Parents[b] == Lg.m_Foot) iBall = b;
-                    int nBall = 0; const auto Ce = xanimation::FindPlanted(F, iBall >= 0 ? Feet(iBall) : std::vector<xmath::fvec3>{}, RootY, Fps, {}, &nBall);
+                    const int iBall = Lg.m_bToes ? -1 : Lg.m_Ball;
+                    int nBall = 0; const auto Ce = xanimation::FindPlanted(F, iBall >= 0 ? Over(Feet(iBall)) : std::vector<xmath::fvec3>{}, RootY, Fps, {}, &nBall);
                     if (nBall) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} - {} planted frames held by the ball of the foot (heel up)", Raw.m_Anim.m_Name, l, nBall));
                     Raw.m_AutoContacts.push_back({ std::string(Names[static_cast<std::size_t>(Lg.m_Foot)]), Ce }); Raw.m_ContactFps = Fps;
                 }
                 auto Skate = [&](const std::vector<xmath::fvec3>& Q) { float T = 0; for (const auto& I : C) { float Path = 0; for (int f = I.m_First + 1; f <= I.m_Last; ++f) Path += std::hypot(Q[f].m_X - Q[f - 1].m_X, Q[f].m_Z - Q[f - 1].m_Z); T += Path * Hip; } return T; };
                 const float Before = Skate(F);
                 for (const auto& I : C) { for (int f = I.m_First + 1; f <= I.m_Last; ++f) SlideAlong += (F[f].m_X - F[f - 1].m_X) * RootDir[0] + (F[f].m_Z - F[f - 1].m_Z) * RootDir[1]; ContactT += double(I.m_Last - I.m_First) / Fps; }
-                if (!bPlant || C.empty()) { LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} - {} contacts, the planted foot slides {:.1f} cm in all", Raw.m_Anim.m_Name, l, C.size(), Before * 100)); continue; }
+                if (!bPlant || Lg.m_bToes || C.empty()) { LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} - {} contacts, the planted foot slides {:.1f} cm in all", Raw.m_Anim.m_Name, l, C.size(), Before * 100)); continue; }
                 xanimation::leg_chain Leg; Leg.m_Thigh = Lg.m_Thigh; Leg.m_Calf = Lg.m_Calf; Leg.m_Foot = Lg.m_Foot;
                 const auto Res = xanimation::PlantFoot(Frames, nB, Parents, Leg, C);
                 if (!Res.m_bOk) { LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': leg {} - PlantFeet skipped (not thigh -> calf -> foot)", Raw.m_Anim.m_Name, l)); continue; }
@@ -1466,7 +1509,7 @@ namespace xanim_package_compiler
             }
             if (Dur > 0 && ContactT > 0.1)
             {
-                const float RootSpeed = RootDist / Dur, FeetSpeed = RootSpeed - float(SlideAlong / ContactT);      // (a planted foot drifting forward: the feet carry the body less far than the root says)
+                const float RootSpeed = RootDist * Hip / Dur, FeetSpeed = RootSpeed - float(SlideAlong / ContactT) * Hip;      // (a planted foot drifting forward: the feet carry the body less far than the root says)
                 const float Gate = RootSpeed > 0.3f * Hip ? std::fabs(RootSpeed - FeetSpeed) / RootSpeed : 0.0f;          // (travelling clips only: over 0.3 hip-heights a second)
                 if (Gate > 0.10f) LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': FAIL root against feet - the root travels {:.2f} m/s, its planted feet carry it {:.2f} m/s ({:.0f} % apart, over 10 %): it skates whatever the engine does", Raw.m_Anim.m_Name, RootSpeed, FeetSpeed, Gate * 100));
                 else if (RootSpeed > 0.3f * Hip) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': root against feet ok - root {:.2f} m/s, feet {:.2f} m/s", Raw.m_Anim.m_Name, RootSpeed, FeetSpeed));
@@ -1563,6 +1606,7 @@ namespace xanim_package_compiler
                 else if (!Raw.m_bInSkeletonSpace) FoldRaw(Raw, ResolvedBones);            // an asset on this skeleton: its nodes folded into this skeleton's joints
                 const auto* pSrc = FindSource(Raw.m_SourceFile);
                 Raw.m_bRootAuthored = pSrc && pSrc->m_RootMotionFrom == xanim_package_desc::root_motion_from::ROOT_BONE;
+                if (auto It = Overrides.find(Raw.m_SourceFile); It != Overrides.end()) if (auto C = It->second.find(Raw.m_Anim.m_Name); C != It->second.end() && C->second->m_bLoop && C->second->m_TrimEndFrame < 0) CloseOpenLoop(Raw, Manifest);
                 CleanUpRaw(Raw, Manifest, pSrc && pSrc->m_bPlantFeet && !Raw.m_bPlanted);      // E58: every source: its feet measured, planted when asked
             }
 
