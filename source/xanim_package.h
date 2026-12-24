@@ -77,7 +77,7 @@ namespace xanim_package
 
     struct anim_package
     {
-        inline static constexpr auto xserializer_version_v = 9;     // 9: interaction entries (Smart Primitive step 5); 8: motion spaces (a clip's SpaceWith/SpaceSamples); 2: events; 3: clip traits; 4: root turn; 5: compressed clips; 6: the raw keys in a sidecar; 7: seamless loops (a loop's frames exclude the next pass's first; m_LoopTurn)
+        inline static constexpr auto xserializer_version_v = 10;    // 10: rotations in 32 bits where they reach little; 9: interaction entries (Smart Primitive step 5); 8: motion spaces (a clip's SpaceWith/SpaceSamples); 2: events; 3: clip traits; 4: root turn; 5: compressed clips; 6: the raw keys in a sidecar; 7: seamless loops (a loop's frames exclude the next pass's first; m_LoopTurn)
 
                                         anim_package    (void)                          noexcept = default;
         inline                         anim_package    (xserializer::stream& Stream)    noexcept;
@@ -298,7 +298,7 @@ namespace xserializer::io_functions
         xerr Err;
         false
             || (Err = Stream.Serialize(B.m_Rot)) || (Err = Stream.Serialize(B.m_Pos)) || (Err = Stream.Serialize(B.m_Scale))
-            || (Err = Stream.Serialize(B.m_RotConst.m_X)) || (Err = Stream.Serialize(B.m_RotConst.m_Y)) || (Err = Stream.Serialize(B.m_RotConst.m_Z)) || (Err = Stream.Serialize(B.m_RotConst.m_W))
+            || (Err = Stream.Serialize(B.m_RotConst.m_X)) || (Err = Stream.Serialize(B.m_RotConst.m_Y)) || (Err = Stream.Serialize(B.m_RotConst.m_Z)) || (Err = Stream.Serialize(B.m_RotConst.m_W)) || (Err = Stream.Serialize(B.m_RotExt))
             || (Err = Stream.Serialize(B.m_PosConst.m_X)) || (Err = Stream.Serialize(B.m_PosConst.m_Y)) || (Err = Stream.Serialize(B.m_PosConst.m_Z))
             || (Err = Stream.Serialize(B.m_ScaleConst.m_X)) || (Err = Stream.Serialize(B.m_ScaleConst.m_Y)) || (Err = Stream.Serialize(B.m_ScaleConst.m_Z))
             || (Err = Stream.Serialize(B.m_PosMin.m_X)) || (Err = Stream.Serialize(B.m_PosMin.m_Y)) || (Err = Stream.Serialize(B.m_PosMin.m_Z))

@@ -1218,9 +1218,10 @@ namespace xanim_package_compiler
             if (const char* e = std::getenv("XLION_RETARGET_FEET"); !(e && *e == '0') && nFrames > 1 && Ctx.m_Retargeter.hipScale() > 0)
             {
                 bFeet = true; const auto& Sk0 = Ctx.m_Mapping.m_Source; const auto& Dk0 = Ctx.m_Mapping.m_Destination; const auto& Map = Ctx.m_Mapping.m_Auto.m_Map; const float Scale = Ctx.m_Retargeter.hipScale();
+                // (heights over the floor from each skeleton's REST, where it stands on it. The calibration pose straightens the legs and its feet are up to 1 cm lower)
                 std::vector<xmath::fquat> R0; std::vector<xmath::fvec3> SRest0, DRest0, Ws;
-                xanimation::details::WorldRP({ std::span<const std::int32_t>(Sk0.m_Parent) }, Ctx.m_Mapping.m_SourceCalibration, R0, SRest0); for (auto& P : SRest0) P = Map.m_Registration * P;
-                xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, Ctx.m_Mapping.m_DestinationCalibration, R0, DRest0);
+                xanimation::details::WorldRP({ std::span<const std::int32_t>(Sk0.m_Parent) }, Sk0.m_Rest, R0, SRest0); for (auto& P : SRest0) P = Map.m_Registration * P;
+                xanimation::details::WorldRP({ std::span<const std::int32_t>(Dk0.m_Parent) }, Dk0.m_Rest, R0, DRest0);
                 struct leg { int m_Foot = -1, m_Toe = -1, m_DToe = -1; xanimation::leg_chain m_To; }; std::vector<leg> Legs;
                 for (const auto& Row : Ctx.m_Mapping.m_Auto.m_Rows)
                 {
@@ -1692,15 +1693,15 @@ namespace xanim_package_compiler
             // its track indices made absolute into the package's arrays
             {
                 std::vector<xanimation::compressed_clip::bone> Tracks; std::vector<std::uint64_t> Rot; std::vector<std::uint16_t> Q; std::vector<float> F;
-                std::size_t Raw = 0;
+                std::size_t Raw = 0; std::vector<std::int32_t> Parents; for (const auto& B : ResolvedBones) Parents.push_back(B.m_iParent);
                 for (const auto& C : Clips)
                 {
                     xanimation::clip_view V; V.m_Frames = { AllKeyFrames.data() + C.m_iFirstKeyFrame, std::size_t(C.m_nFrames) * m_FinalPackage.m_nBones };
                     V.m_nBones = int(m_FinalPackage.m_nBones); V.m_nFrames = C.m_nFrames; V.m_FPS = C.m_FPS; V.m_bLoop = C.m_bLoop;
-                    auto Cc = xanimation::CompressClip(V);
+                    auto Cc = xanimation::CompressClip(V, {}, Parents);
                     for (auto& B : Cc.m_Bones)
                     {
-                        if (B.m_Rot == xanimation::compressed_clip::TRACK_ANIM) B.m_iRot += std::uint32_t(Rot.size());
+                        if (B.m_Rot != xanimation::compressed_clip::TRACK_CONST) B.m_iRot += std::uint32_t(Rot.size());
                         B.m_iPos   += std::uint32_t(B.m_Pos   == xanimation::compressed_clip::TRACK_RAW ? F.size() : Q.size());
                         B.m_iScale += std::uint32_t(B.m_Scale == xanimation::compressed_clip::TRACK_RAW ? F.size() : Q.size());
                         Tracks.push_back(B);
@@ -1711,7 +1712,7 @@ namespace xanim_package_compiler
                 auto Copy = [](auto& Src, auto*& Dst, std::uint32_t& n) { n = std::uint32_t(Src.size()); if (!Src.empty()) { Dst = new std::remove_reference_t<decltype(Src[0])>[Src.size()]; std::copy(Src.begin(), Src.end(), Dst); } };
                 Copy(Tracks, m_FinalPackage.m_pCTracks, m_FinalPackage.m_nCTracks); Copy(Rot, m_FinalPackage.m_pRot64, m_FinalPackage.m_nRot64);
                 Copy(Q, m_FinalPackage.m_pQ16, m_FinalPackage.m_nQ16); Copy(F, m_FinalPackage.m_pF32, m_FinalPackage.m_nF32);
-                const std::size_t Comp = Tracks.size() * 80 + Rot.size() * 8 + Q.size() * 2 + F.size() * 4;
+                const std::size_t Comp = Tracks.size() * 84 + Rot.size() * 8 + Q.size() * 2 + F.size() * 4;
                 LogMessage(xresource_pipeline::msg_type::INFO, std::format("Compressed clips: {} -> {} bytes ({:.1f}x; the raw keys are kept for the editors until they decode on open)", Raw, Comp, Comp ? double(Raw) / double(Comp) : 0.0));
             }
             m_RootTurn.resize(AllRootMotion.size(), 0.0f);
