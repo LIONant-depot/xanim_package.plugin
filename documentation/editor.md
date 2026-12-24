@@ -17,11 +17,28 @@ loader into the host.
 | Panel | |
 |---|---|
 | AnimPackage Viewport | the skeleton in the pose of the clip at the current time (its root motion included); right drag turns, middle drag pans, the wheel zooms, Space plays / pauses |
+| Map | the clips by what they are for, which way they go and how fast (below) |
 | Clips | one row per clip: name (click previews, double-click renames), Delete, Loop, DS (down sample), In / Out (trim), RM (root motion) |
 | Playback | play / pause, go to start / end, speed, and the timeline |
 | Description | the descriptor: import sources and the skeleton reference |
 
 A clip that is marked for delete, or whose name changed since the last compile, has no compiled clip to play.
+
+## The Map
+
+Every clip is drawn as a small figure where its own motion puts it: forward is up, a ring is one of the speeds the set goes at (a walk, a run, or a
+horse's four gaits), the middle is standing still. The pictures along the top choose what is shown: loops, starts, stops, pivots, turns, speed changes,
+stands, and actions (what is played only when asked for: a jump, a blow, a climb). Nothing has to be typed or placed by hand.
+
+- **Add clips**: drag files or folders from the Assets tab onto the map. The retarget that fits each file's bones is found among the project's; after the
+  first compile the motion of each clip says what it is, and its Loop switch and its `NoMatch` and `OpenEnd` markers are set. A name with a word like Jump,
+  Land or Punch also makes it an action. Two undo steps: what the clips are, then the files.
+- **Play**: click a figure. Where a number says there are several, click again for the next one.
+- **Correct**: drag a figure onto the picture of what it is. It moves at once; the game has it after the next compile.
+- **Gaps**: a dashed circle is a place without a clip; a picture with an orange dot has some. The character still goes there, with the nearest clip bent to fit.
+  A faint figure is the other side's clip, mirrored.
+- **Live**: while the game plays, the clip the character uses lights up, the last ones fade behind it, and a needle shows where it is asked to go and how fast.
+  Dots are the other characters that use the set: click one to follow it. The round button at the end of the pictures leaves the live view and comes back to it.
 
 ## Commands
 
@@ -33,6 +50,9 @@ Run as `<resource name>\<Command>`. Paths and values are text, in quotes.
 | `ListProperties [-Filter text]`, `SetProperty -Path -Value [-Before]` | descriptor properties (undoable); a clip's fields are `AnimPackage/ImportSources[G:s]/Clips[G:c]/<Name, Delete, Loop, DownsampleFPS, TrimStartFrame, TrimEndFrame, RootMotion>`; `RootMotion` takes `None`, `XZ Only` or `XYZ`; a source's `AnimPackage/ImportSources[G:s]/RootMotionFrom` takes `Body (measured)` (the default: the travel and the facing are measured from the hips and shoulders) or `Root bone (authored)` (they are the animation's own root bone's, as clips made with root motion in Unreal have it) |
 | `ListOp -Path -Op Insert\|Delete\|Move -Index n [-ToIndex n]` | inserts, deletes or moves an element in the middle of a 1D array property (undoable); ordinal keys only |
 | `SelectClip -Source s -Clip c` | which clip plays (view state) |
+| `AddClips -From "Assets\Folder\|Assets\File.fbx"` | what dropping them on the Map does: adds, saves and compiles (undoable) |
+| `ClipUse -Clip name -As Loops\|Starts\|Stops\|Pivots\|Turns\|"Speed changes"\|Stands\|Actions` | what dragging a clip onto a picture of the Map does (undoable) |
+| `ClipMap [-Show Loops] [-Low 0\|1]` | what the Map shows, and where each clip is |
 | `Play`, `Pause`, `Seek -Time seconds`, `SetSpeed -Index step`, `PlaybackInfo` | the transport (view state) |
 | `Save`, `Compile`, `Undo`, `Redo` | |
 | `CompileStatus [-Lines n]` | how the last compile went: state, unsaved changes, validation errors, the end of the log |
