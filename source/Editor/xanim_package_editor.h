@@ -491,8 +491,8 @@ namespace xanim_package_editor
             , m_Seek      (m_Undo, *this, playback_cmd::kind::seek,        "Seek",       "Moves the playback to a time in seconds. Usage: Seek -Time seconds")
             , m_SetSpeed  (m_Undo, *this, playback_cmd::kind::set_speed,   "SetSpeed",   "Sets the playback speed step (0 = 0.25x, 3 = 1x, 7 = 3x). Usage: SetSpeed -Index step")
             , m_Info      (m_Undo, *this, playback_cmd::kind::info,        "PlaybackInfo","The selected clip, the time and whether it plays. Usage: PlaybackInfo")
-            , m_ClipMapCmd(m_Undo, *this, playback_cmd::kind::clip_map,    "ClipMap",    "The Map panel: which clips it shows and where each is. Usage: ClipMap [-Show Loops|Starts|Stops|Pivots|Turns|\"Speed changes\"|Stands|Actions] [-Low 0|1]")
-            , m_ClipUseCmd(m_Undo, *this, playback_cmd::kind::clip_use,   "ClipUse",    "Says what a clip is (what dragging it onto a picture of the Map does): its Loop switch and its NoMatch and OpenEnd markers follow. One undo step. Usage: ClipUse -Clip name -As Loops|Starts|Stops|Pivots|Turns|\"Speed changes\"|Stands|Actions")
+            , m_ClipMapCmd(m_Undo, *this, playback_cmd::kind::clip_map,    "ClipMap",    "The Map panel: which clips it shows and where each is. Usage: ClipMap [-Show Loops|Starts|Stops|Pivots|Turns|\"Speed changes\"|Stands|Jumps|Climbs|Aiming|Actions] [-Low 0|1]")
+            , m_ClipUseCmd(m_Undo, *this, playback_cmd::kind::clip_use,   "ClipUse",    "Says what a clip is (what dragging it onto a picture of the Map does): its Loop switch, its markers (NoMatch, OpenEnd, Air, Traverse, Aim) and its RootMotion follow. One undo step. Usage: ClipUse -Clip name -As Loops|Starts|Stops|Pivots|Turns|\"Speed changes\"|Stands|Jumps|Climbs|Aiming|Actions")
             , m_AddClipsCmd(m_Undo, *this, playback_cmd::kind::add_clips,  "AddClips",   "Adds every animation file under the paths given (what dropping them on the Map does): the Retarget that fits each file's bones is found, and after the first compile each clip's switches are set from its motion. Two undo steps. Usage: AddClips -From \"Assets\\MyClips|Assets\\Other\\Run.fbx\"")
             , m_ListClips (m_Undo, *this, playback_cmd::kind::list_clips,  "ListClips",  "Every clip with its options and whether it is compiled. Usage: ListClips")
             , m_KimodoGenerate(m_Undo, *this, playback_cmd::kind::kimodo_generate, "KimodoGenerate", "Generates a motion from text with Kimodo, or captures a video's main person (-Video, xmocap); it previews until KimodoAccept or KimodoDiscard. Usage: KimodoGenerate -Prompt \"A person jumps.\" [-Seconds 5] [-Seed 1] | KimodoGenerate -Video clip.mp4 [-Start 0] [-Seconds 5]")
@@ -6213,27 +6213,45 @@ namespace xanim_package_editor
             auto* pPackage = Package(); auto* pSkeleton = pPackage ? xresource::g_Mgr.getResource(m_SkeletonRef) : nullptr; if (!pSkeleton) return;
             const auto SD = xanimation::MakeSkeleton(*pSkeleton); if (!SD.m_Warp.valid()) { m_AddNote = "added; this skeleton's legs were not found, so what each clip is has to be set by hand"; m_bAddFailed = true; return; }
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), SD.m_Rest, W); const float Stand = W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y;
-            int nLoops = 0, nMoves = 0, nActions = 0, nLegs = 0, nWild = 0;
+            const auto Limbs = xanimation::FindClimbLimbs(SD, pSkeleton->getRoles()); using request = xanimation::clip_request;
+            int nLoops = 0, nMoves = 0, nActions = 0, nLegs = 0, nWild = 0, nJumps = 0, nClimbs = 0, nAims = 0, nWaits = 0;
             const auto E = DirectOneStep("What the new clips are", [&](desc& D) -> std::string
             {
-                struct row { xanim_package_desc::clip* m_pC; xanimation::clip_guess m_G; int m_i; }; std::vector<row> Rows;
+                struct row { xanim_package_desc::clip* m_pC; xanimation::clip_guess m_G; int m_i; request m_Is = request::NONE; bool m_bPose = false, m_bWaits = false; }; std::vector<row> Rows, Still;
                 for (auto& S : D.m_ImportSources) if (S.bAsset() && std::ranges::find(Sources, S.m_Path) != Sources.end())
                     for (auto& C : S.m_Clips) if (const int i = C.m_bDelete ? -1 : FindCompiledClip(*pPackage, C); i >= 0)
                     {
                         auto M = xanimation::PackageClip(SD, *pPackage, i); auto G = xanimation::GuessPackageClip(SD, M, Stand); if (xanimation::NameSaysAction(C.m_Name)) { G.m_bAction = true; G.m_bEndsMoving = false; }
-                        if (M.m_Length <= 0.15f || (S.m_Clips.size() > 1 && G.m_Far < 1e-4f * Stand && G.m_Travel < 1e-4f * Stand)) { C.m_bDelete = true; continue; }      // (a bind pose among a file's takes, not a motion: left out, its box brings it back)
-                        Rows.push_back({ &C, G, i });
+                        const bool bPose = M.m_Length <= 0.15f || (S.m_Clips.size() > 1 && G.m_Far < 1e-4f * Stand && G.m_Travel < 1e-4f * Stand); if (bPose || (G.m_Far < 0.005f * Stand && G.m_Travel < 0.005f * Stand)) { Still.push_back({ &C, G, i, request::NONE, bPose }); continue; }
+                        const auto R = xanimation::ReadPackageRequest(SD, Limbs, *pPackage, i, Stand); const auto Is = xanimation::RequestOf(R, C.m_Name);
+                        if (Is != request::NONE) { G.m_bAction = true; G.m_bEndsMoving = false; G.m_bLoop = Is == request::JUMP && xanimation::FallGoesRound(SD, *pPackage, i, R, Stand); }
+                        Rows.push_back({ &C, G, i, Is });
                     }
+                {   // the ones that do not move: a set of poses to aim with, or a bind pose among a file's takes, no motion (left out, its box brings it back)
+                    std::vector<int> Ids; for (const auto& R : Still) Ids.push_back(R.m_i); const auto Aims = xanimation::FindPackageAim(SD, Limbs, *pPackage, Ids, Stand);
+                    for (std::size_t k = 0; k < Still.size(); ++k) { auto& R = Still[k]; if (Aims[k]) { R.m_Is = request::AIM; R.m_G.m_bAction = true; R.m_G.m_bLoop = R.m_G.m_bEndsMoving = false; } else if (R.m_bPose) { R.m_pC->m_bDelete = true; continue; } Rows.push_back(R); }
+                }
+                // of the clips that stand the same way the calmest is how he stands; the others are what he does now and then meanwhile. They go round too (each comes back to how it began), one after another without an end if left as loops
+                {
+                    struct stand { int m_i; float m_Far; row* m_pRow; }; std::vector<stand> Stands; const auto Calm = [&](const xanimation::clip_guess& G) { return G.m_bLoop && G.m_Travel < 0.05f * Stand && std::max(G.m_In, G.m_Out) < 0.05f * Stand && std::fabs(G.m_Turn) < 0.2f; };
+                    for (auto& R : Rows) if (R.m_Is == request::NONE && Calm(R.m_G)) Stands.push_back({ R.m_i, R.m_G.m_Far, &R });
+                    if (!Stands.empty()) for (const auto& S : D.m_ImportSources) for (const auto& C : S.m_Clips) if (const int i = C.m_bDelete || !C.m_bLoop ? -1 : FindCompiledClip(*pPackage, C); i >= 0 && std::ranges::none_of(Rows, [&](const row& R) { return R.m_i == i; }))      // (the ones the set had stay as they are)
+                        if (const auto G = xanimation::GuessPackageClip(SD, xanimation::PackageClip(SD, *pPackage, i), Stand); Calm(G)) Stands.push_back({ i, -1.0f, nullptr });
+                    std::ranges::stable_sort(Stands, {}, &stand::m_Far); std::vector<int> Ways; const auto Known = [&](int i) { return std::ranges::any_of(Ways, [&](int w) { return xanimation::StandGap(SD, *pPackage, w, i) < 0.1f * Stand; }); };
+                    for (const auto& S : Stands) if (!S.m_pRow || !Known(S.m_i)) Ways.push_back(S.m_i); else { S.m_pRow->m_G.m_bLoop = false; S.m_pRow->m_bWaits = true; }
+                    for (auto& R : Rows) if (R.m_Is == request::NONE && R.m_G.m_bAction && R.m_G.m_Travel < 0.05f * Stand && std::fabs(R.m_G.m_Turn) < 0.2f && xanimation::isWaiting(R.m_pC->m_Name) && Known(R.m_i)) { R.m_G.m_bAction = false; R.m_bWaits = true; }
+                }
                 for (const auto& R : Rows) if (!R.m_G.m_bAction) { ++nLegs; nWild += R.m_G.m_Lift > 1.1f * Stand; }      // (a foot over the hips in most of the walking: a wrong skeleton match)
                 for (const auto& R : Rows)
                 {
                     const auto& G = R.m_G; std::printf("[ClipGuess] %s: %s | ends %.3f apart, a frame %.3f, far %.2f | speed in %.2f out %.2f, %.2f to %.2f | hips %.2f to %.2f of %.2f | turns %.0f, goes %.2f | feet up to %.2f\n", R.m_pC->m_Name.c_str()
-                        , G.m_bLoop ? "loop" : G.m_bAction ? "action" : G.m_bEndsMoving ? "start, stop or change" : "turn", G.m_EndGap, G.m_Step, G.m_Far, G.m_In, G.m_Out, G.m_Slow, G.m_Fast, G.m_Low, G.m_High, Stand, G.m_Turn * 57.29578f, G.m_Travel, G.m_Lift);
+                        , R.m_Is == request::JUMP ? "jump" : R.m_Is == request::CLIMB ? "climb" : R.m_Is == request::AIM ? "aims" : R.m_bWaits ? "now and then while standing" : G.m_bLoop ? "loop" : G.m_bAction ? "action" : G.m_bEndsMoving ? "start, stop or change" : "turn", G.m_EndGap, G.m_Step, G.m_Far, G.m_In, G.m_Out, G.m_Slow, G.m_Fast, G.m_Low, G.m_High, Stand, G.m_Turn * 57.29578f, G.m_Travel, G.m_Lift);
                 }
                 for (auto& R : Rows)
                 {
-                    auto& C = *R.m_pC; C.m_bLoop = R.m_G.m_bLoop; nLoops += R.m_G.m_bLoop; nActions += R.m_G.m_bAction; nMoves += !R.m_G.m_bLoop && !R.m_G.m_bAction;
-                    if (const char* pMark = R.m_G.m_bAction ? "NoMatch" : R.m_G.m_bEndsMoving ? "OpenEnd" : nullptr; pMark && std::ranges::none_of(C.m_Events, [&](const auto& Ev) { return Ev.m_Name == pMark; }))
+                    auto& C = *R.m_pC; C.m_bLoop = R.m_G.m_bLoop; nLoops += R.m_G.m_bLoop && !R.m_G.m_bAction; nJumps += R.m_Is == request::JUMP; nClimbs += R.m_Is == request::CLIMB; nAims += R.m_Is == request::AIM; nActions += R.m_G.m_bAction && R.m_Is == request::NONE; nWaits += R.m_bWaits; nMoves += !R.m_G.m_bLoop && !R.m_G.m_bAction && !R.m_bWaits;
+                    if (R.m_Is == request::JUMP || R.m_Is == request::CLIMB) C.m_RootMotion = xanim_package::root_motion_mode::XYZ;      // (how high it goes is what the game reads of it)
+                    if (const char* pMark = R.m_Is != request::NONE ? RequestName(R.m_Is) : R.m_G.m_bAction ? "NoMatch" : R.m_G.m_bEndsMoving ? "OpenEnd" : nullptr; pMark && std::ranges::none_of(C.m_Events, [&](const auto& Ev) { return Ev.m_Name == pMark; }))
                         AddMark(C, pMark);
                 }
                 // a set made with both sides: its clips are not mirrored as well (they would stand twice on every place)
@@ -6248,7 +6266,8 @@ namespace xanim_package_editor
             });
             if (nLegs > 2 && nWild * 2 > nLegs) { m_AddNote = "added, but the legs go where legs do not: the Retarget chosen for these files (Description, ImportSources) is made for another body"; m_bAddFailed = true; return; }
             if (!E.empty() && E != "no change") { m_AddNote = "added, but what each clip is could not be set: " + E; m_bAddFailed = true; return; }
-            m_AddNote = std::format("added: {} loops, {} starts, stops and turns, {} actions", nLoops, nMoves, nActions);
+            m_AddNote = "added: "; const auto Told = [&](int n, const char* pOne, const char* pMany) { if (n) m_AddNote += std::format("{}{} {}", m_AddNote.ends_with(": ") ? "" : ", ", n, n == 1 ? pOne : pMany); };
+            Told(nLoops, "loop", "loops"); Told(nWaits, "idle variation", "idle variations"); Told(nMoves, "start, stop or turn", "starts, stops and turns"); Told(nJumps, "jump, fall or landing", "jumps, falls and landings"); Told(nClimbs, "climb", "climbs"); Told(nAims, "aiming pose", "aiming poses"); Told(nActions, "action", "actions");
             if (E.empty()) { (void)m_Undo.Query("Save"); (void)m_Undo.Query("Compile"); }
         }
 
@@ -6257,24 +6276,28 @@ namespace xanim_package_editor
         static xanimation::clip_use DescUse(const xanim_package_desc::clip& C)
         {
             const auto Has = [&](std::initializer_list<const char*> Names) { return std::ranges::any_of(C.m_Events, [&](const auto& E) { return std::ranges::any_of(Names, [&](const char* p) { return E.m_Name == p; }); }); };
-            return { C.m_bLoop, Has({ "OpenEnd" }), Has({ "NoMatch", "Traverse", "Aim", "Strike", "React" }) };
+            using request = xanimation::clip_request; const bool bFight = Has({ "Strike", "React" });
+            return { C.m_bLoop, Has({ "OpenEnd" }), bFight || Has({ "NoMatch", "Traverse", "Aim", "Air" }), bFight ? request::NONE : Has({ "Traverse" }) ? request::CLIMB : Has({ "Aim" }) ? request::AIM : Has({ "Air" }) ? request::JUMP : request::NONE };
         }
+        static const char* RequestName(xanimation::clip_request R) noexcept { return R == xanimation::clip_request::JUMP ? "Air" : R == xanimation::clip_request::CLIMB ? "Traverse" : "Aim"; }      // (its marker)
         std::uint64_t UseStamp() noexcept
         {
-            std::uint64_t H = 1469598103934665603ull; if (auto* pDesc = Desc()) for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) { const auto U = DescUse(C); H = (H ^ (1u + U.m_bLoop + 2u * U.m_bOpenEnd + 4u * U.m_bAction + 8u * C.m_bDelete + 16u * C.m_Name.size())) * 1099511628211ull; }
+            std::uint64_t H = 1469598103934665603ull; if (auto* pDesc = Desc()) for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) { const auto U = DescUse(C); H = (H ^ (1u + U.m_bLoop + 2u * U.m_bOpenEnd + 4u * U.m_bAction + 8u * C.m_bDelete + 16u * unsigned(U.m_Request) + 64u * unsigned(C.m_RootMotion) + 256u * C.m_Name.size())) * 1099511628211ull; }
             return H;
         }
         std::string ClipUse(const std::string& Clip, const std::string& As)
         {
-            using kind = xanimation::clip_kind; const auto It = std::ranges::find_if(clip_map_view::s_Kinds, [&](kind K) { return As == clip_map_view::Name(K); }); if (It == clip_map_view::s_Kinds.end()) return "ClipUse: what is \"" + As + "\"? One of Loops, Starts, Stops, Pivots, Turns, \"Speed changes\", Stands, Actions";
+            using kind = xanimation::clip_kind; const auto It = std::ranges::find_if(clip_map_view::s_Kinds, [&](kind K) { return As == clip_map_view::Name(K); }); if (It == clip_map_view::s_Kinds.end()) return "ClipUse: what is \"" + As + "\"? One of Loops, Starts, Stops, Pivots, Turns, \"Speed changes\", Stands, Jumps, Climbs, Aiming, Actions";
             const kind K = *It; const auto E = DirectOneStep(std::format("{} is one of the {}", Clip, As), [&](desc& D) -> std::string
             {
                 for (auto& S : D.m_ImportSources) for (auto& C : S.m_Clips) if (!C.m_bDelete && C.m_Name == Clip)
                 {
-                    for (const auto& Ev : C.m_Events) if (K != kind::ACTION && (Ev.m_Name == "Traverse" || Ev.m_Name == "Aim" || Ev.m_Name == "Strike" || Ev.m_Name == "React")) return std::format("{} has a \"{}\" marker: it is played on request while it has it", Clip, Ev.m_Name);
-                    const bool bLoop = K == kind::MOVE || K == kind::STAND; const char* pMark = K == kind::ACTION ? "NoMatch" : K == kind::START || K == kind::STOP || K == kind::CHANGE ? "OpenEnd" : nullptr;
-                    if (K != kind::ACTION) C.m_bLoop = bLoop;      // (an action may go round too: a fall, a carry)
-                    std::erase_if(C.m_Events, [&](const auto& Ev) { return (Ev.m_Name == "NoMatch" || Ev.m_Name == "OpenEnd") && (!pMark || Ev.m_Name != pMark); });
+                    for (const auto& Ev : C.m_Events) if (K != kind::ACTION && (Ev.m_Name == "Strike" || Ev.m_Name == "React")) return std::format("{} has a \"{}\" marker: the fight asks for it while it has it", Clip, Ev.m_Name);
+                    const bool bLoop = K == kind::MOVE || K == kind::STAND; const bool bHigh = K == kind::JUMP || K == kind::CLIMB; const char* pMark = K == kind::JUMP ? "Air" : K == kind::CLIMB ? "Traverse" : K == kind::AIM ? "Aim" : K == kind::ACTION ? "NoMatch" : K == kind::START || K == kind::STOP || K == kind::CHANGE ? "OpenEnd" : nullptr;
+                    if (K != kind::ACTION && K != kind::JUMP) C.m_bLoop = bLoop;      // (an action may go round too: a fall, a carry)
+                    // (its height is the game's to read in a jump and a climb only: with it anything that falls is taken for a jump)
+                    if (bHigh) C.m_RootMotion = xanim_package::root_motion_mode::XYZ; else if (C.m_RootMotion == xanim_package::root_motion_mode::XYZ && UseNow(C).m_Request != xanimation::clip_request::NONE) C.m_RootMotion = xanim_package::root_motion_mode::XZ_ONLY;
+                    std::erase_if(C.m_Events, [&](const auto& Ev) { return (Ev.m_Name == "NoMatch" || Ev.m_Name == "OpenEnd" || Ev.m_Name == "Air" || Ev.m_Name == "Traverse" || Ev.m_Name == "Aim") && (!pMark || Ev.m_Name != pMark); });
                     if (pMark && std::ranges::none_of(C.m_Events, [&](const auto& Ev) { return Ev.m_Name == pMark; })) AddMark(C, pMark);
                     return {};
                 }
@@ -6289,13 +6312,32 @@ namespace xanim_package_editor
         }
         static void AddMark(xanim_package_desc::clip& C, const char* pMark) { int Id = 0; for (const auto& O : C.m_Events) Id = std::max(Id, int(O.m_Id)); auto& Ev = C.m_Events.emplace_back(); Ev.m_Id = decltype(Ev.m_Id)(Id + 1); Ev.m_Name = pMark; }
 
+        // The same, with what the compiled clip's motion adds: one that falls with its height in its root is a jump, marked or not (as the game has it)
+        xanimation::clip_use UseNow(const xanim_package_desc::clip& C) noexcept
+        {
+            auto U = DescUse(C); if (U.m_Request != xanimation::clip_request::NONE || C.m_RootMotion != xanim_package::root_motion_mode::XYZ) return U;
+            auto* pPackage = Package(); const int i = pPackage && !C.m_bDelete ? FindCompiledClip(*pPackage, C) : -1; if (i < 0 || !xanimation::Flies(*pPackage, i) || std::ranges::any_of(C.m_Events, [](const auto& Ev) { return Ev.m_Name == "Strike" || Ev.m_Name == "React"; })) return U;
+            U.m_bAction = true; U.m_Request = xanimation::clip_request::JUMP; return U;
+        }
         std::uint64_t m_UseStamp = 0;
         bool BuildClipMap() noexcept
         {
             auto* pPackage = Package(); const auto Stamp = UseStamp(); if (pPackage && m_UseStamp == Stamp && m_ClipMap.Built(*pPackage)) return true;
             m_UseStamp = Stamp; m_ClipMap.Clear(); auto* pSkeleton = pPackage ? xresource::g_Mgr.getResource(m_SkeletonRef) : nullptr; auto* pDesc = Desc(); if (!pSkeleton || !pDesc) return false;
             std::vector<std::string> Names(pPackage->m_nClips); std::vector<xanimation::clip_use> Uses; for (int i = 0; i < int(pPackage->m_nClips); ++i) Uses.push_back(xanimation::UseOf(*pPackage, i));
-            for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) if (const int i = C.m_bDelete ? -1 : FindCompiledClip(*pPackage, C); i >= 0 && i < int(Names.size())) { Names[std::size_t(i)] = C.m_Name; Uses[std::size_t(i)] = DescUse(C); }
+            for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) if (const int i = C.m_bDelete ? -1 : FindCompiledClip(*pPackage, C); i >= 0 && i < int(Names.size())) { Names[std::size_t(i)] = C.m_Name; Uses[std::size_t(i)] = UseNow(C); }
+            if (static bool s_bTell = std::getenv("XLION_CLIP_GUESS") != nullptr; s_bTell)      // (what the motion says, beside what each clip is marked as)
+            {
+                const auto SD = xanimation::MakeSkeleton(*pSkeleton); const auto Limbs = xanimation::FindClimbLimbs(SD, pSkeleton->getRoles()); xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), SD.m_Rest, W); const float Stand = SD.m_Warp.valid() ? W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y : 0.0f;
+                std::vector<int> Still; std::vector<xanimation::request_read> Rs; for (int i = 0; i < int(pPackage->m_nClips); ++i) { const auto& C = pPackage->getClips()[std::size_t(i)]; Rs.push_back(xanimation::ReadPackageRequest(SD, Limbs, *pPackage, i, Stand)); if (float(C.m_nFrames) <= 0.15f * float(C.m_FPS)) Still.push_back(i); }
+                const auto Aims = xanimation::FindPackageAim(SD, Limbs, *pPackage, Still, Stand); constexpr const char* p[]{ "none", "jump", "climb", "aim" };
+                for (int i = 0; i < int(Rs.size()); ++i)
+                {
+                    const auto& R = Rs[std::size_t(i)]; auto Is = xanimation::RequestOf(R, Names[std::size_t(i)]); if (const auto It = std::ranges::find(Still, i); It != Still.end() && Aims[std::size_t(It - Still.begin())]) Is = xanimation::clip_request::AIM;
+                    std::printf("[ClipRequest] %s: motion %s, marked %s%s | falls %.2f, rises %.2f, ends %.2f up, feet %.2f up, tuck %.2f, over %.2f, hand %.2f%s%s\n", Names[std::size_t(i)].c_str(), p[int(Is)], p[int(Uses[std::size_t(i)].m_Request)], Is != Uses[std::size_t(i)].m_Request ? " DIFFERENT" : "", R.m_Fall, R.m_Up, R.m_Rise, R.m_High, R.m_Tuck, R.m_Over, R.m_Lean, R.m_bEndsUp ? ", ends off the floor" : "", xanimation::FallGoesRound(SD, *pPackage, i, R, Stand) ? ", goes round" : "");
+                }
+                std::fflush(stdout); s_bTell = false;
+            }
             m_ClipMap.Build(*pPackage, *pSkeleton, std::move(Names), Uses);
             return m_ClipMap.Built();
         }
@@ -6891,7 +6933,7 @@ namespace xanim_package_editor
             if (xeditor::cmd_util::GetArg(m_Parser, m_hA, A))
             {
                 bool bFound = false; for (const auto K : clip_map_view::s_Kinds) if (A == clip_map_view::Name(K)) { S.m_ClipMap.m_Show = K; bFound = true; }
-                if (!bFound) return "ClipMap: -Show takes Loops, Starts, Stops, Pivots, Turns, \"Speed changes\", Stands or Actions";
+                if (!bFound) return "ClipMap: -Show takes Loops, Starts, Stops, Pivots, Turns, \"Speed changes\", Stands, Jumps, Climbs, Aiming or Actions";
             }
             if (xeditor::cmd_util::GetArg(m_Parser, m_hB, B)) S.m_ClipMap.m_bLow = B == "1" && S.m_ClipMap.m_bHasLow;
             return S.m_ClipMap.Tell() + (S.m_AddNote.empty() ? "" : "  note: " + S.m_AddNote + "\n");

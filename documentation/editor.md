@@ -28,11 +28,15 @@ A clip that is marked for delete, or whose name changed since the last compile, 
 
 Every clip is drawn as a small figure where its own motion puts it: forward is up, a ring is one of the speeds the set goes at (a walk, a run, or a
 horse's four gaits), the middle is standing still. The pictures along the top choose what is shown: loops, starts, stops, pivots, turns, speed changes,
-stands, and actions (what is played only when asked for: a jump, a blow, a climb). Nothing has to be typed or placed by hand.
+stands, jumps, climbs, aiming, and actions (what is played only when asked for: a blow, a roll, a wave). Nothing has to be typed or placed by hand.
+
+A jump's picture shows how high it goes and the floor it leaves or comes down on, a climb's what it goes onto or over, and the aiming poses stand where they
+point: straight ahead in the middle, up above it.
 
 - **Add clips**: drag files or folders from the Assets tab onto the map. The retarget that fits each file's bones is found among the project's; after the
-  first compile the motion of each clip says what it is, and its Loop switch and its `NoMatch` and `OpenEnd` markers are set. A name with a word like Jump,
-  Land or Punch also makes it an action. Two undo steps: what the clips are, then the files.
+  first compile the motion of each clip says what it is, and its Loop switch, its `RootMotion` and its markers are set. Where two things move alike the name
+  helps: a word like Punch or Roll makes it an action, and a high kick and a hurdle no hand touches are told apart by it. Two undo steps: what the clips are,
+  then the files.
 - **Play**: click a figure. Where a number says there are several, click again for the next one.
 - **Correct**: drag a figure onto the picture of what it is. It moves at once; the game has it after the next compile.
 - **Gaps**: a dashed circle is a place without a clip; a picture with an orange dot has some. The character still goes there, with the nearest clip bent to fit.
@@ -46,17 +50,24 @@ A character that moves by its clips uses these by itself. Heights, speeds, momen
 
 | Clips | What to set | What he does |
 |---|---|---|
-| Jumps: taking off, stepping off an edge, falling, landing | `RootMotion` = `XYZ` | leaves the floor on the foot that fits, falls as long as the fall lasts, lands by how far he fell, how fast he goes and where he wants to go next |
+| Jumps: taking off, stepping off an edge, falling, landing | nothing | leaves the floor on the foot that fits, falls as long as the fall lasts, lands by how far he fell, how fast he goes and where he wants to go next |
 | Crouched idle, walk, starts, stops | nothing | uses the low clips while he is asked to go low |
 | Reversals and direction changes facing one way | nothing | facing an opponent, goes back the way he came, or off to a side, with the clip made for it |
 | Loops that go round a curve | nothing | runs or walks round a curve with them, as tightly as they do |
 | Idle variations: clips that stand at both ends and do not loop | nothing | plays one now and then while nothing is asked of him (the character's `Animation/IdleVary`: about how many seconds between them, 0 never) |
-| Climbs and vaults: over it, onto it, up a wall | a `Traverse` marker anywhere in the clip | takes the one that fits the height, the speed and the foot in front |
-| Aiming poses: left, middle and right, by up, level and down (two or more) | an `Aim` marker anywhere in the clip | points where he is told with a mix of them, when the character's `Aim/Poses` is 1 |
+| Climbs and vaults: over it, onto it, up a wall | nothing | takes the one that fits the height, the speed and the foot in front |
+| Aiming poses: left, middle and right, by up, level and down (three or more, dropped together) | nothing | points where he is told with a mix of them, when the character's `Aim/Poses` is 1 |
 
 Speeds are the loops' own, by direction: with slower clips to the side and back he goes slower that way.
 
 A set without some of them does without: the plain jump, no crouch, no climb.
+
+Of several clips that stand the same way, dropped together, the calmest becomes how he stands and the others his idle variations. One that moves more than a
+little needs a word like Idle, Bored, Wait or Stretch in its name: a wave stands at both ends too, and is asked for.
+
+What a drop sets, for a clip that is set by hand: a jump has `RootMotion` = `XYZ` and an `Air` marker, a climb `XYZ` and a `Traverse` marker, an aiming pose an
+`Aim` marker, a start, a stop or a change of speed an `OpenEnd` marker, an action a `NoMatch` marker. Where in the clip a marker is does not matter. Dragging a
+clip onto a picture of the Map sets the same.
 
 ## Commands
 
@@ -69,7 +80,7 @@ Run as `<resource name>\<Command>`. Paths and values are text, in quotes.
 | `ListOp -Path -Op Insert\|Delete\|Move -Index n [-ToIndex n]` | inserts, deletes or moves an element in the middle of a 1D array property (undoable); ordinal keys only |
 | `SelectClip -Source s -Clip c` | which clip plays (view state) |
 | `AddClips -From "Assets\Folder\|Assets\File.fbx"` | what dropping them on the Map does: adds, saves and compiles (undoable) |
-| `ClipUse -Clip name -As Loops\|Starts\|Stops\|Pivots\|Turns\|"Speed changes"\|Stands\|Actions` | what dragging a clip onto a picture of the Map does (undoable) |
+| `ClipUse -Clip name -As Loops\|Starts\|Stops\|Pivots\|Turns\|"Speed changes"\|Stands\|Jumps\|Climbs\|Aiming\|Actions` | what dragging a clip onto a picture of the Map does (undoable) |
 | `ClipMap [-Show Loops] [-Low 0\|1]` | what the Map shows, and where each clip is |
 | `Play`, `Pause`, `Seek -Time seconds`, `SetSpeed -Index step`, `PlaybackInfo` | the transport (view state) |
 | `Save`, `Compile`, `Undo`, `Redo` | |
