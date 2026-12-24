@@ -40,6 +40,19 @@ stands, and actions (what is played only when asked for: a jump, a blow, a climb
 - **Live**: while the game plays, the clip the character uses lights up, the last ones fade behind it, and a needle shows where it is asked to go and how fast.
   Dots are the other characters that use the set: click one to follow it. The round button at the end of the pictures leaves the live view and comes back to it.
 
+## What the character does with them
+
+A character that moves by its clips uses these by itself. Heights, speeds, moments and hands are measured from the clips.
+
+| Clips | What to set | What he does |
+|---|---|---|
+| Jumps: taking off, stepping off an edge, falling, landing | `RootMotion` = `XYZ` | leaves the floor on the foot that fits, falls as long as the fall lasts, lands by how far he fell, how fast he goes and where he wants to go next |
+| Crouched idle, walk, starts, stops | nothing | uses the low clips while he is asked to go low |
+| Climbs and vaults: over it, onto it, up a wall | a `Traverse` marker anywhere in the clip | takes the one that fits the height, the speed and the foot in front |
+| Aiming poses: left, middle and right, by up, level and down (two or more) | an `Aim` marker anywhere in the clip | points where he is told with a mix of them, when the character's `Aim/Poses` is 1 |
+
+A set without some of them does without: the plain jump, no crouch, no climb.
+
 ## Commands
 
 Run as `<resource name>\<Command>`. Paths and values are text, in quotes.

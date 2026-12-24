@@ -524,7 +524,7 @@ namespace xanim_package_compiler
                     const auto Frame0Pos = AllKeyFrames[KeyFrameBase + 0 * nSkelBones + iSkelRoot].m_Position;
                     // (an authored root IS the character's place: the pose keeps it where it rests, also when the clip starts away from the origin)
                     auto KeepPos = Frame0Pos;
-                    if (Raw.m_bRootAuthored) { KeepPos.m_X = ResolvedBones[iSkelRoot].m_RestPosition.m_X; KeepPos.m_Z = ResolvedBones[iSkelRoot].m_RestPosition.m_Z; }
+                    if (Raw.m_bRootAuthored) { KeepPos.m_X = ResolvedBones[iSkelRoot].m_RestPosition.m_X; KeepPos.m_Z = ResolvedBones[iSkelRoot].m_RestPosition.m_Z; if (RootMotion == xanim_package::root_motion_mode::XYZ) KeepPos.m_Y = ResolvedBones[iSkelRoot].m_RestPosition.m_Y; }      // (a landing starts metres up: its height is the root motion's)
 
                     for (int f = 0; f < OutFrames; ++f)
                     {
