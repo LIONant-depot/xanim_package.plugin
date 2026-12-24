@@ -6374,7 +6374,8 @@ namespace xanim_package_editor
                 {
                     ++nSided; nPaired += std::ranges::any_of(Map.m_Spots, [&](const auto& B) { return B.m_Kind == A.m_Kind && B.m_Gait == A.m_Gait && std::fabs(xanimation::WrapAngle(xanimation::clip_map::Way(B) + a)) < 0.3f; });
                 }
-                if (nSided && nPaired * 4 >= nSided * 3) for (auto& R : Rows) R.m_pC->m_bMirrorable = false;
+                // (not the climbs and vaults: those are taken by the foot he comes with, and a set with both sides of its walk can have a vault off one foot only)
+                if (nSided && nPaired * 4 >= nSided * 3) for (auto& R : Rows) if (R.m_Is != request::CLIMB) R.m_pC->m_bMirrorable = false;
                 return {};
             });
             if (nLegs > 2 && nWild * 2 > nLegs) { m_AddNote = "added, but the legs go where legs do not: the Retarget chosen for these files (Description, ImportSources) is made for another body"; m_bAddFailed = true; return; }
