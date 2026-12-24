@@ -605,7 +605,13 @@ namespace xanim_package_editor
         }
 
         void OnDescriptorReplaced() noexcept override { Reload(); }
-        void OnCompileStarted()     noexcept override { LetGo(); }
+        void OnCompileStarted()     noexcept override { LetGo(); if (!m_NewSources.empty() && m_bAddFailed) { m_bAddFailed = false; m_AddNote = "reading the new clips' motion"; } }
+        void OnCompileFailed()      noexcept override      // the clips just added wait on: when what is wrong is put right, the next compile lets them be read
+        {
+            if (m_NewSources.empty()) return;
+            const auto Why = [&] { xcontainer::lock::scope Lock(*m_CompilationLog); for (auto& P : xresource_editor::compilation::ParseOutput(m_CompilationLog->get().m_Log).m_Problems) if (P.m_Level == xresource_editor::compilation::message_level::error) return P.m_Text; return std::string("the log says why"); }();
+            m_AddNote = "added, but not converted: " + Why; m_bAddFailed = true;
+        }
         void OnCompiled()           noexcept override
         {
             // the skeleton may have changed since the descriptor was read (its mask groups: shared masks, contract v3): the live preview
@@ -6207,7 +6213,7 @@ namespace xanim_package_editor
                 for (const auto& T : Names.m_Takes)
                 {
                     auto& C = S.m_Clips.emplace_back(); C.m_OriginalName = T; C.m_RootMotion = xanim_package::root_motion_mode::XZ_ONLY;
-                    const std::string Base = Names.m_Takes.size() == 1 ? Stem : T; C.m_Name = Base; for (int i = 2; !Taken.insert(C.m_Name).second; ++i) C.m_Name = std::format("{}_{}", Base, i);      // (one take in the file: the file's name says what it is)
+                    const std::string Base = Names.m_Takes.size() == 1 || T.empty() ? Stem : T; C.m_Name = Base; for (int i = 2; !Taken.insert(C.m_Name).second; ++i) C.m_Name = std::format("{}_{}", Base, i);      // (one take in the file: the file's name says what it is)
                 }
                 nClips += int(S.m_Clips.size());
             }
@@ -6227,6 +6233,7 @@ namespace xanim_package_editor
         {
             if (m_NewSources.empty()) return; const auto Sources = std::move(m_NewSources); m_NewSources.clear();
             auto* pPackage = Package(); auto* pSkeleton = pPackage ? xresource::g_Mgr.getResource(m_SkeletonRef) : nullptr; if (!pSkeleton) return;
+            if (const auto* pDesc = Desc(); !pDesc || std::ranges::none_of(pDesc->m_ImportSources, [&](const auto& S) { return S.bAsset() && std::ranges::find(Sources, S.m_Path) != Sources.end(); })) { m_AddNote.clear(); return; }      // (taken out again meanwhile)
             const auto SD = xanimation::MakeSkeleton(*pSkeleton); if (!SD.m_Warp.valid()) { m_AddNote = "added; this skeleton's legs were not found, so what each clip is has to be set by hand"; m_bAddFailed = true; return; }
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), SD.m_Rest, W); const float Stand = W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y;
             const auto Limbs = xanimation::FindClimbLimbs(SD, pSkeleton->getRoles()); using request = xanimation::clip_request;
@@ -6362,7 +6369,7 @@ namespace xanim_package_editor
             const ImVec2 P0 = ImGui::GetCursorScreenPos(), Room = ImGui::GetContentRegionAvail();
             if (!m_AddNote.empty())
             {
-                if (!m_NewSources.empty()) { ImGui::TextUnformatted(m_AddNote.c_str()); ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), { -FLT_MIN, 4 }, ""); }
+                if (!m_NewSources.empty() && !m_bAddFailed) { ImGui::TextUnformatted(m_AddNote.c_str()); ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), { -FLT_MIN, 4 }, ""); }
                 else { ImGui::PushTextWrapPos(0); if (m_bAddFailed) ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.2f, 1), "%s", m_AddNote.c_str()); else ImGui::TextDisabled("%s", m_AddNote.c_str()); ImGui::PopTextWrapPos(); if (ImGui::IsItemClicked()) m_AddNote.clear(); }
             }
             RenderClipMapBody();
@@ -6953,7 +6960,7 @@ namespace xanim_package_editor
         }
         case kind::clip_map:
         {
-            if (!S.BuildClipMap()) return "ClipMap: nothing to show (" + (S.m_ErrorMessage.empty() ? std::string("the package has no clips") : S.m_ErrorMessage) + ")";
+            if (!S.BuildClipMap()) return "ClipMap: nothing to show (" + (S.m_ErrorMessage.empty() ? std::string("the package has no clips") : S.m_ErrorMessage) + ")" + (S.m_AddNote.empty() ? "" : "  note: " + S.m_AddNote);
             if (xeditor::cmd_util::GetArg(m_Parser, m_hA, A))
             {
                 bool bFound = false; for (const auto K : clip_map_view::s_Kinds) if (A == clip_map_view::Name(K)) { S.m_ClipMap.m_Show = K; bFound = true; }

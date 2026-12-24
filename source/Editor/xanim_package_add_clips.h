@@ -38,6 +38,37 @@ namespace xanim_package_editor::add_clips
         std::sort(Out.begin(), Out.end()); Out.erase(std::unique(Out.begin(), Out.end()), Out.end()); return Out;
     }
 
+    // The names a glTF file gives its nodes and its animations: "name" of the objects right in those two lists, nowhere else (a mesh, a material has one too)
+    inline void ReadGltfNames(std::string_view J, file_names& N)
+    {
+        struct open { bool m_bList; std::string m_Key; }; std::vector<open> Open; std::string Key; bool bValue = false;
+        const auto In = [&](const char* pList) { return Open.size() == 3 && Open[1].m_bList && !Open[2].m_bList && Open[1].m_Key == pList; };
+        const auto Hex = [&](std::size_t i) { unsigned v = 0; for (std::size_t k = i; k < i + 4 && k < J.size(); ++k) { const char c = J[k]; v = v * 16 + unsigned(c >= 'a' ? c - 'a' + 10 : c >= 'A' ? c - 'A' + 10 : c - '0'); } return v; };
+        for (std::size_t i = 0; i < J.size(); ++i)
+            switch (const char c = J[i]; c)
+            {
+            case '"':
+            {
+                std::string W;
+                for (++i; i < J.size() && J[i] != '"'; ++i)
+                {
+                    if (J[i] != '\\' || i + 1 >= J.size()) { W += J[i]; continue; }
+                    const char e = J[++i]; if (e != 'u') { W += e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == 'b' ? '\b' : e == 'f' ? '\f' : e; continue; }
+                    unsigned v = Hex(i + 1); i += 4; if (v >= 0xD800 && v < 0xDC00 && i + 6 < J.size() && J[i + 1] == '\\' && J[i + 2] == 'u') { v = 0x10000 + ((v - 0xD800) << 10) + ((Hex(i + 3) - 0xDC00) & 0x3FF); i += 6; }
+                    if (v < 0x80) W += char(v); else if (v < 0x800) { W += char(0xC0 | v >> 6); W += char(0x80 | (v & 63)); } else if (v < 0x10000) { W += char(0xE0 | v >> 12); W += char(0x80 | (v >> 6 & 63)); W += char(0x80 | (v & 63)); } else { W += char(0xF0 | v >> 18); W += char(0x80 | (v >> 12 & 63)); W += char(0x80 | (v >> 6 & 63)); W += char(0x80 | (v & 63)); }
+                }
+                if (!bValue && !Open.empty() && !Open.back().m_bList) { Key = std::move(W); break; }
+                if (Key == "name") { if (In("nodes")) N.m_Nodes.insert(std::move(W)); else if (In("animations")) N.m_Takes.back() = std::move(W); }
+                break;
+            }
+            case ':': bValue = true; break;
+            case ',': bValue = false; break;
+            case '{': case '[': Open.push_back({ c == '[', bValue ? Key : std::string{} }); bValue = false; Key.clear(); if (c == '{' && In("animations")) N.m_Takes.emplace_back(); break;      // (one without a name counts too)
+            case '}': case ']': if (!Open.empty()) Open.pop_back(); bValue = false; break;
+            }
+        std::vector<std::string> Once; for (auto& T : N.m_Takes) if (std::ranges::find(Once, T) == Once.end()) Once.push_back(std::move(T)); N.m_Takes = std::move(Once);
+    }
+
     inline file_names Read(const std::filesystem::path& P)
     {
         file_names N; std::ifstream F(P, std::ios::binary); std::string S((std::istreambuf_iterator<char>(F)), {});
@@ -65,8 +96,12 @@ namespace xanim_package_editor::add_clips
                 if (a == i) continue; auto Name = S.substr(a, i - a); if (bTake) { if (std::ranges::find(N.m_Takes, Name) == N.m_Takes.end()) N.m_Takes.push_back(std::move(Name)); } else N.m_Nodes.insert(std::move(Name));
             }
         }
-        else      // .glb, .gltf: the names in its JSON (nodes, meshes, animations alike: enough to know the bones; the takes are found at the first compile)
-            for (std::size_t i = S.find("\"name\""); i != std::string::npos; i = S.find("\"name\"", i + 6)) { const auto a = S.find('"', i + 6), b = a == std::string::npos ? a : S.find('"', a + 1); if (b != std::string::npos && b - a < 200) N.m_Nodes.insert(S.substr(a + 1, b - a - 1)); }
+        else if (S.starts_with("glTF") && S.size() > 20)      // .glb: its first block is the JSON
+        {
+            const auto At = [&](std::size_t i) { std::size_t v = 0; for (int k = 3; k >= 0; --k) v = v << 8 | static_cast<unsigned char>(S[i + std::size_t(k)]); return v; };
+            ReadGltfNames(std::string_view(S).substr(20, At(12)), N);
+        }
+        else ReadGltfNames(S, N);      // .gltf: all of it is
         return N;
     }
 
