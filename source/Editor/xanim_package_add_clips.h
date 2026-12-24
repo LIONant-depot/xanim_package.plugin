@@ -20,7 +20,7 @@
 
 namespace xanim_package_editor::add_clips
 {
-    struct file_names { std::set<std::string> m_Nodes; std::vector<std::string> m_Takes; bool m_bRootWalks = false; };      // (RootWalks: a root of its own, on the floor, that goes where the character goes)
+    struct file_names { std::set<std::string> m_Nodes; std::vector<std::string> m_Takes; bool m_bRootWalks = false, m_bModel = false; };      // (RootWalks: a root of its own, on the floor, that goes where the character goes; Model: a mesh on its bones too)
 
     inline bool isAnimationFile(const std::filesystem::path& P) noexcept
     {
@@ -63,7 +63,7 @@ namespace xanim_package_editor::add_clips
             }
             case ':': bValue = true; break;
             case ',': bValue = false; break;
-            case '{': case '[': Open.push_back({ c == '[', bValue ? Key : std::string{} }); bValue = false; Key.clear(); if (c == '{' && In("animations")) N.m_Takes.emplace_back(); break;      // (one without a name counts too)
+            case '{': case '[': Open.push_back({ c == '[', bValue ? Key : std::string{} }); bValue = false; Key.clear(); if (c == '{' && In("animations")) N.m_Takes.emplace_back(); N.m_bModel |= c == '{' && In("skins"); break;      // (one without a name counts too)
             case '}': case ']': if (!Open.empty()) Open.pop_back(); bValue = false; break;
             }
         std::vector<std::string> Once; for (auto& T : N.m_Takes) if (std::ranges::find(Once, T) == Once.end()) Once.push_back(std::move(T)); N.m_Takes = std::move(Once);
@@ -90,7 +90,7 @@ namespace xanim_package_editor::add_clips
         {
             for (std::size_t i = S.find(std::string_view("\0\1", 2)); i != std::string::npos; i = S.find(std::string_view("\0\1", 2), i + 2))
             {
-                const std::string_view Class(S.data() + i + 2, std::min<std::size_t>(10, S.size() - i - 2)); const bool bTake = Class.starts_with("AnimStack"); if (!bTake && !Class.starts_with("Model")) continue;
+                const std::string_view Class(S.data() + i + 2, std::min<std::size_t>(10, S.size() - i - 2)); const bool bTake = Class.starts_with("AnimStack"); N.m_bModel |= Class.starts_with("Deformer") && std::string_view(S).substr(i + 10, 9) == std::string_view("S\4\0\0\0Skin", 9); if (!bTake && !Class.starts_with("Model")) continue;
                 std::size_t a = i; while (a > 0 && i - a < 200 && static_cast<unsigned char>(S[a - 1]) >= 0x20) --a;
                 // (the byte before the name is the high byte of its length, 0: the walk back stops there)
                 if (a == i) continue; auto Name = S.substr(a, i - a); if (bTake) { if (std::ranges::find(N.m_Takes, Name) == N.m_Takes.end()) N.m_Takes.push_back(std::move(Name)); } else N.m_Nodes.insert(std::move(Name));
@@ -120,30 +120,81 @@ namespace xanim_package_editor::add_clips
     // The way a file comes into the package: as it is (no Retarget) or through one of the project's Retargets
     struct way_in { std::uint64_t m_Retarget = 0; std::vector<std::string> m_Bones; std::filesystem::path m_Folder; };      // (Folder: where the file is that its skeleton was made from)
 
+    inline std::filesystem::path DescriptorOf(const std::filesystem::path& Project, const wchar_t* pType, std::uint64_t Id) { return Project / std::format(L"Descriptors/{}/{:02X}/{:02X}/{:X}.desc/Descriptor.txt", pType, Id & 0xff, (Id & 0xff00) >> 8, Id); }
+
+    // Every resource of a type in the project: F(id, its descriptor's path)
+    template<class F_ONE> void ForEach(const std::filesystem::path& Project, const wchar_t* pType, F_ONE&& F)
+    {
+        std::error_code Ec;
+        for (std::filesystem::recursive_directory_iterator It(Project / L"Descriptors" / pType, std::filesystem::directory_options::skip_permission_denied, Ec), End; !Ec && It != End; It.increment(Ec))
+        {
+            if (It->path().filename() != L"Descriptor.txt") continue; std::uint64_t Id = 0; try { Id = std::stoull(It->path().parent_path().stem().wstring(), nullptr, 16); } catch (...) { continue; }
+            F(Id, It->path());
+        }
+    }
+
+    // A skeleton's bones (its compiler's list of them; none: it is not converted), and the folder of the file it was made from
+    inline std::vector<std::string> BonesOf(const std::filesystem::path& Project, std::uint64_t Id)
+    {
+        std::vector<std::string> Out; std::ifstream F(Project / std::format(L"Cache/Resources/Logs/Skeleton/{:02X}/{:02X}/{:X}.log/AnimPackage.txt", Id & 0xff, (Id & 0xff00) >> 8, Id));
+        for (std::string L; std::getline(F, L);) if (L.find("/Name\"") != std::string::npos) if (const auto a = L.find('"', L.find(";string")), b = L.rfind('"'); a != std::string::npos && b > a) Out.push_back(L.substr(a + 1, b - a - 1));
+        return Out;
+    }
+    inline std::filesystem::path FolderOf(const std::filesystem::path& Project, std::uint64_t Id)
+    {
+        std::ifstream F(DescriptorOf(Project, L"Skeleton", Id));
+        for (std::string L; std::getline(F, L);) if (L.find("Skeleton/ImportAsset\"") != std::string::npos) if (const auto a = L.find('"', L.find(";wstring")), b = L.rfind('"'); a != std::string::npos && b > a) return (Project / std::filesystem::path(L.substr(a + 1, b - a - 1))).lexically_normal().parent_path();
+        return {};
+    }
+
+    struct retarget_here { std::uint64_t m_Id = 0, m_From = 0, m_To = 0; };
+    inline std::vector<retarget_here> Retargets(const std::filesystem::path& Project)
+    {
+        std::vector<retarget_here> Out;
+        ForEach(Project, L"Retarget", [&](std::uint64_t Id, const std::filesystem::path& P) { xretarget_desc::descriptor R; xproperty::settings::context C{}; if (auto Err = R.Serialize(true, P.wstring(), C); !Err && !R.m_Source.empty()) Out.push_back({ Id, R.m_Source.m_Instance.m_Value, R.m_Destination.m_Instance.m_Value }); });
+        return Out;
+    }
+
     // Every way into a package on this skeleton: the skeleton itself first, then the project's Retargets that end on it
     inline std::vector<way_in> WaysIn(const std::filesystem::path& Project, std::uint64_t Skeleton)
     {
-        const auto Bones = [&](std::uint64_t Id)
-        {
-            std::vector<std::string> Out; std::ifstream F(Project / std::format(L"Cache/Resources/Logs/Skeleton/{:02X}/{:02X}/{:X}.log/AnimPackage.txt", Id & 0xff, (Id & 0xff00) >> 8, Id));      // (the skeleton compiler's list of its bones)
-            for (std::string L; std::getline(F, L);) if (L.find("/Name\"") != std::string::npos) if (const auto a = L.find('"', L.find(";string")), b = L.rfind('"'); a != std::string::npos && b > a) Out.push_back(L.substr(a + 1, b - a - 1));
-            return Out;
-        };
-        const auto Folder = [&](std::uint64_t Id)
-        {
-            std::ifstream F(Project / std::format(L"Descriptors/Skeleton/{:02X}/{:02X}/{:X}.desc/Descriptor.txt", Id & 0xff, (Id & 0xff00) >> 8, Id));
-            for (std::string L; std::getline(F, L);) if (L.find("Skeleton/ImportAsset\"") != std::string::npos) if (const auto a = L.find('"', L.find(";wstring")), b = L.rfind('"'); a != std::string::npos && b > a) return (Project / std::filesystem::path(L.substr(a + 1, b - a - 1))).lexically_normal().parent_path();
-            return std::filesystem::path{};
-        };
-        std::vector<way_in> Out; Out.push_back({ 0, Bones(Skeleton), Folder(Skeleton) }); std::error_code Ec;
-        for (std::filesystem::recursive_directory_iterator It(Project / L"Descriptors/Retarget", std::filesystem::directory_options::skip_permission_denied, Ec), End; !Ec && It != End; It.increment(Ec))
-        {
-            if (It->path().filename() != L"Descriptor.txt") continue;
-            xretarget_desc::descriptor R; xproperty::settings::context C{}; if (auto Err = R.Serialize(true, It->path().wstring(), C); Err || R.m_Source.empty() || R.m_Destination.m_Instance.m_Value != Skeleton) continue;
-            std::uint64_t Id = 0; try { Id = std::stoull(It->path().parent_path().stem().wstring(), nullptr, 16); } catch (...) { continue; }
-            Out.push_back({ Id, Bones(R.m_Source.m_Instance.m_Value), Folder(R.m_Source.m_Instance.m_Value) });
-        }
+        std::vector<way_in> Out; Out.push_back({ 0, BonesOf(Project, Skeleton), FolderOf(Project, Skeleton) });
+        for (const auto& R : Retargets(Project)) if (R.m_To == Skeleton) Out.push_back({ R.m_Id, BonesOf(Project, R.m_From), FolderOf(Project, R.m_From) });
         return Out;
+    }
+
+    // The first number a descriptor gives a reference (0: none, or empty)
+    inline std::uint64_t RefOf(const std::filesystem::path& Descriptor, std::string_view Property)
+    {
+        std::ifstream F(Descriptor); for (std::string L; std::getline(F, L);) if (L.find(Property) != std::string::npos) if (const auto a = L.find('#'); a != std::string::npos) return std::strtoull(L.c_str() + a + 1, nullptr, 16);
+        return 0;
+    }
+
+    // The project's skeletons, for a package that has none yet. Skin: a model that wears it, or the one it is shown with; Owned: a model brought it along, so nothing else may use it
+    enum class standing : std::uint8_t { FREE, OWNED, GONE };
+    struct body { std::uint64_t m_Id = 0, m_Skin = 0; bool m_bOwned = false; std::vector<std::string> m_Bones; std::filesystem::path m_Folder; };
+    template<class F_STANDING> std::vector<body> Bodies(const std::filesystem::path& Project, F_STANDING&& Standing)      // Standing(is a model, id)
+    {
+        std::vector<body> Out;
+        ForEach(Project, L"Skeleton", [&](std::uint64_t Id, const std::filesystem::path&) { const auto S = Standing(false, Id); if (S == standing::GONE) return; if (auto B = BonesOf(Project, Id); !B.empty()) Out.push_back({ Id, 0, S == standing::OWNED, std::move(B), FolderOf(Project, Id) }); });
+        ForEach(Project, L"GeomSkin", [&](std::uint64_t Id, const std::filesystem::path& P)
+        {
+            const auto Wears = RefOf(P, "GeomSkin/SkeletonRef\""); for (auto& B : Out) if (Wears && B.m_Id == Wears && !B.m_Skin && Standing(true, Id) != standing::GONE) B.m_Skin = Id;
+        });
+        for (auto& B : Out) if (!B.m_Skin) if (const auto S = RefOf(DescriptorOf(Project, L"Skeleton", B.m_Id), "Skeleton/PreviewSkin\""); S && Standing(true, S) != standing::GONE) B.m_Skin = S;
+        return Out;
+    }
+
+    // The one these files were made for: the most alike, the files counted together; of equals one that is free, that a model wears, that came from the same folder
+    inline const body* Theirs(const std::vector<body>& Bodies, const std::vector<file_names>& Files, const std::filesystem::path& Folder)
+    {
+        const body* pBest = nullptr; float Best = 0; int Rank = -1; const float Same = 0.005f * float(Files.size());
+        for (const auto& B : Bodies)
+        {
+            float S = 0; for (const auto& N : Files) if (Fits(N, B.m_Bones) > 0.9f) if (const float a = Alike(N, B.m_Bones); a > 0.5f) S += a; if (S <= 0) continue;
+            const int r = 4 * !B.m_bOwned + 2 * (B.m_Skin != 0) + (B.m_Folder == Folder); if (S > Best + Same || (S > Best - Same && r > Rank)) { Best = std::max(Best, S); Rank = r; pBest = &B; }
+        }
+        return pBest;
     }
 }
 #endif

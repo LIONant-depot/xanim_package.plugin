@@ -66,7 +66,7 @@ namespace xanim_package_editor
 
     struct playback_cmd : xundo::query_command_base
     {
-        enum class kind { clip_map, clip_use, add_clips, select_clip, play, pause, seek, set_speed, info, list_clips, kimodo_generate, kimodo_accept, kimodo_discard, kimodo_info, kimodo_settings, kimodo_inbetween, kimodo_inbetween_accept, kimodo_inbetween_discard, primitive_approach, anchor_move, interaction_validate, interaction_accept, interaction_list, space_weight, layer_add, layer_mask, layers_info, pose_key, suggest_pose, suggest_pose_accept, layer_timeline, layer_timeline_edit, layer_parent
+        enum class kind { clip_map, clip_use, add_clips, read_clips, select_clip, play, pause, seek, set_speed, info, list_clips, kimodo_generate, kimodo_accept, kimodo_discard, kimodo_info, kimodo_settings, kimodo_inbetween, kimodo_inbetween_accept, kimodo_inbetween_discard, primitive_approach, anchor_move, interaction_validate, interaction_accept, interaction_list, space_weight, layer_add, layer_mask, layers_info, pose_key, suggest_pose, suggest_pose_accept, layer_timeline, layer_timeline_edit, layer_parent
                         , pose_tool, pose_drag, pose_pin, pose_mirror, pose_copy, pose_paste, pose_suggest, kimodo_layer_add, kimodo_regenerate, kimodo_accept_candidate, kimodo_show, bake_to_pose, kimodo_takes_to_layers, kimodo_take_check, pose_rotate, new_clip, ik_key, key_selected, auto_key, clip_event, detect_footsteps, ball_flight, render_video, preview_overlay, motion_paths };
 
         session&    m_Session;
@@ -347,10 +347,13 @@ namespace xanim_package_editor
         playback_cmd                                    m_KimodoGenerate, m_KimodoAccept, m_KimodoDiscard, m_KimodoInfo, m_KimodoSettings, m_KimodoInbetween, m_KimodoInbetweenAccept, m_KimodoInbetweenDiscard, m_PrimitiveApproach, m_AnchorMove, m_InteractionValidate, m_InteractionAccept, m_InteractionList, m_SpaceWeight;
         playback_cmd                                    m_LayerAdd, m_LayerMask, m_LayersInfo, m_PoseKey, m_SuggestPose, m_SuggestPoseAccept, m_LayerTimeline, m_LayerTimelineEdit, m_LayerParent;
         playback_cmd                                    m_PoseTool, m_PoseDrag, m_PosePin, m_PoseMirror, m_PoseCopy, m_PosePaste, m_PoseSuggest;
-        playback_cmd                                    m_ClipMapCmd, m_ClipUseCmd, m_AddClipsCmd;
+        playback_cmd                                    m_ClipMapCmd, m_ClipUseCmd, m_AddClipsCmd, m_ReadClipsCmd;
         std::vector<std::wstring>                       m_NewSources;           // added, waiting for the compile that lets their motion be measured
         std::string                                     m_AddNote;              // what the last adding did, shown on the Map
         bool                                            m_bAddFailed = false;
+        struct drop_wait { std::uint64_t m_Skeleton = 0; std::vector<std::filesystem::path> m_Paths; };
+        drop_wait                                       m_DropWait;             // a drop that waits for the skeleton made for it (FindSkeleton)
+        std::string                                     m_AddOn;                // the skeleton the last drop found by itself
         clip_map_view                                   m_ClipMap;              // the Map panel
         playback_cmd                                    m_KimodoLayerAdd, m_KimodoRegenerate, m_KimodoAcceptCandidate, m_KimodoShow, m_BakeToPose, m_KimodoTakesToLayers, m_KimodoTakeCheck, m_PoseRotate, m_NewClip, m_IkKeyCmd, m_KeySelected, m_AutoKey, m_ClipEvent, m_DetectFootsteps, m_BallFlight, m_RenderVideoCmd, m_PreviewOverlayCmd, m_MotionPathsCmd;
         // KUX2 (R66): a runtime overlay slot (the Animation component's Overlay) previewed over the selected clip with the runtime's own mix
@@ -494,6 +497,7 @@ namespace xanim_package_editor
             , m_ClipMapCmd(m_Undo, *this, playback_cmd::kind::clip_map,    "ClipMap",    "The Map panel: which clips it shows and where each is. Usage: ClipMap [-Show Loops|Starts|Stops|Pivots|Turns|\"Speed changes\"|Stands|Jumps|Climbs|Aiming|Actions] [-Low 0|1]")
             , m_ClipUseCmd(m_Undo, *this, playback_cmd::kind::clip_use,   "ClipUse",    "Says what a clip is (what dragging it onto a picture of the Map does): its Loop switch, its markers (NoMatch, OpenEnd, Air, Traverse, Aim) and its RootMotion follow. One undo step. Usage: ClipUse -Clip name -As Loops|Starts|Stops|Pivots|Turns|\"Speed changes\"|Stands|Jumps|Climbs|Aiming|Actions")
             , m_AddClipsCmd(m_Undo, *this, playback_cmd::kind::add_clips,  "AddClips",   "Adds every animation file under the paths given (what dropping them on the Map does): the Retarget that fits each file's bones is found, and after the first compile each clip's switches are set from its motion. Two undo steps. Usage: AddClips -From \"Assets\\MyClips|Assets\\Other\\Run.fbx\"")
+            , m_ReadClipsCmd(m_Undo, *this, playback_cmd::kind::read_clips, "ReadClips",  "Reads what every clip of the package is from its motion (the Map's wand), as for clips just added: loops, markers and RootMotion are set again, clips with a Strike or React marker stay. One undo step. Usage: ReadClips")
             , m_ListClips (m_Undo, *this, playback_cmd::kind::list_clips,  "ListClips",  "Every clip with its options and whether it is compiled. Usage: ListClips")
             , m_KimodoGenerate(m_Undo, *this, playback_cmd::kind::kimodo_generate, "KimodoGenerate", "Generates a motion from text with Kimodo, or captures a video's main person (-Video, xmocap); it previews until KimodoAccept or KimodoDiscard. Usage: KimodoGenerate -Prompt \"A person jumps.\" [-Seconds 5] [-Seed 1] | KimodoGenerate -Video clip.mp4 [-Start 0] [-Seconds 5]")
             , m_KimodoAccept  (m_Undo, *this, playback_cmd::kind::kimodo_accept,   "KimodoAccept",   "Saves the previewed Kimodo motion in the package's Kimodo folder and adds it as a source (undoable). Usage: KimodoAccept [-Name ClipName] [-Layer 1] (-Layer 1: a layer of the selected clip at the playhead instead of a clip)")
@@ -645,12 +649,12 @@ namespace xanim_package_editor
             }
             auto* pDesc = Desc();
             if (!pDesc) { m_ErrorMessage = "The descriptor could not be read."; return; }
+            if (pDesc->m_SkeletonRef.empty()) { m_ErrorMessage = "Drop a folder of clips on the Map: the package takes their skeleton."; return; }
 
             m_Ref.m_Instance = m_Document.m_Guid.m_Instance;
             auto* pPackage = std::filesystem::exists(m_Document.m_ResourcePath) ? xresource::g_Mgr.getResource(m_Ref) : nullptr;
             if (!pPackage) { m_Ref.clear(); m_ErrorMessage = "Not compiled yet: compile the package to preview it."; return; }
 
-            if (pDesc->m_SkeletonRef.empty()) { m_ErrorMessage = "This package's descriptor has no Skeleton reference."; return; }
             m_SkeletonRef.m_Instance = pDesc->m_SkeletonRef.m_Instance;
             auto* pSkeleton = xresource::g_Mgr.getResource(m_SkeletonRef);
             if (!pSkeleton) { m_SkeletonRef.clear(); m_ErrorMessage = "The referenced skeleton could not be loaded."; return; }
@@ -6130,6 +6134,7 @@ namespace xanim_package_editor
         {
             KimodoPoll();
             KimodoLayerPoll();
+            AwaitSkeleton();
             if (m_K.m_bPreview && m_K.m_bPlaying)
             {
                 const float Len = m_K.m_Preview.m_nFrames * m_K.m_Preview.m_FrameTime;
@@ -6165,16 +6170,84 @@ namespace xanim_package_editor
             if (ImGui::IsItemDeactivatedAfterEdit() && Value != m_IntBefore) SetClipProperty(iSource, iClip, pField, std::to_string(Value), std::to_string(m_IntBefore));
         }
 
+        // The skeleton of a package that has none yet, from the files dropped on it: the one they were made for, or the one a Retarget of the project takes them to when only that one has a
+        // model. One that a model brought along belongs to that model (nothing else may use it): a copy with its settings is made, the model stays as it is. For files no skeleton here fits
+        // one is made from them, and the model too when one of them holds it. The drop then waits for its conversion (AwaitSkeleton). Returns what to say when there is none to go on with now
+        std::string FindSkeleton(const std::filesystem::path& Project, const std::vector<std::filesystem::path>& Files, const std::vector<add_clips::file_names>& Names, const std::vector<std::filesystem::path>& Paths, bool bWaited, std::uint64_t& Skeleton, std::uint64_t& Skin) noexcept
+        {
+            using namespace xresource_editor; const auto GuidOf = [](bool bSkin, std::uint64_t Id) { return xresource::full_guid{ { Id }, bSkin ? xresource::type_guid{ xrsc::geom_skin_type_guid_v } : xresource::type_guid{ xrsc::skeleton_type_guid_v } }; };
+            const auto Links = [](const xresource::full_guid& G, std::string* pName) { std::optional<std::vector<xresource::full_guid>> L; g_LibMgr.getNodeInfo(G, [&](const library_db::info_node& N) { L = N.m_Info.m_RscLinks; if (pName) *pName = N.m_Info.m_Name; }); return L; };
+            const auto Bodies = add_clips::Bodies(Project, [&](bool bSkin, std::uint64_t Id)
+            {
+                const auto L = Links(GuidOf(bSkin, Id), nullptr); if (!L || (!L->empty() && L->front() == folder::trash_guid_v)) return add_clips::standing::GONE;
+                return std::ranges::any_of(*L, [](const auto& G) { return G.m_Type != folder::type_guid_v; }) ? add_clips::standing::OWNED : add_clips::standing::FREE;
+            });
+            const auto* pBody = add_clips::Theirs(Bodies, Names, Files.front().lexically_normal().parent_path());
+            if (pBody && !pBody->m_Skin)
+            {
+                std::set<std::uint64_t> To; for (const auto& R : add_clips::Retargets(Project)) if (R.m_From == pBody->m_Id) To.insert(R.m_To);
+                const add_clips::body* pTo = nullptr; int n = 0; for (const auto& B : Bodies) if (To.contains(B.m_Id) && B.m_Skin && !B.m_bOwned) { pTo = &B; ++n; } if (n == 1) pBody = pTo;
+            }
+            if (pBody && !pBody->m_bOwned) { Skeleton = pBody->m_Id; Skin = pBody->m_Skin; (void)Links(GuidOf(false, Skeleton), &m_AddOn); return {}; }
+            if (bWaited) return "the skeleton made for these files has other bones than they do: choose the package's Skeleton (Description panel)";
+
+            // make one
+            xskeleton_desc::descriptor D; xproperty::settings::context C{}; std::string Name; bool bModel = false;
+            if (pBody)
+            {
+                if (auto Err = D.Serialize(true, add_clips::DescriptorOf(Project, L"Skeleton", pBody->m_Id).wstring(), C); Err) return "their skeleton belongs to a model, and its settings could not be read";
+                if (pBody->m_Skin) { (void)Links(GuidOf(true, pBody->m_Skin), &Name); D.m_PreviewSkin.m_Instance.m_Value = pBody->m_Skin; } if (Name.empty()) Name = D.SuggestedName();
+            }
+            else
+            {
+                const auto i = std::size_t(std::ranges::max_element(Names, {}, [](const auto& N) { return std::pair(N.m_bModel, N.m_Nodes.size()); }) - Names.begin()); bModel = Names[i].m_bModel; if (Names[i].m_Nodes.size() < 2) return "no bones in these files";
+                std::error_code Ec; auto Rel = std::filesystem::relative(Files[i], Project, Ec);
+                if (Ec || Rel.empty() || *Rel.begin() == L".." || Rel.is_absolute())      // (from outside: that one file comes in first, where the drop puts it)
+                {
+                    const auto Home = Project / L"Assets" / L"Animations" / Files[i].parent_path().filename(); bool bThere = false; const auto In = external_files::PlaceFor(Files[i], Home, bThere);
+                    if (!bThere) { std::filesystem::create_directories(In.parent_path(), Ec); if (!Ec) std::filesystem::copy_file(Files[i], In, Ec); if (Ec) return "could not be copied into the project: " + Ec.message(); }
+                    Rel = In.lexically_relative(Project);
+                }
+                D.SetupNew(); D.m_ImportAsset = Rel.wstring(); Name = xstrtool::To((Files.size() > 1 && std::ranges::count(Names, true, &add_clips::file_names::m_bModel) != 1 ? Files[i].parent_path().filename() : Files[i].stem()).wstring());
+            }
+            const auto Beside = Links(m_Document.m_Guid, nullptr);
+            const auto Make = [&](bool bSkin, std::uint64_t Id, const std::string& As, auto& What)
+            {
+                const auto G = GuidOf(bSkin, Id); g_LibMgr.NewAsset(m_Document.m_LibraryGuid, G, Beside && !Beside->empty() ? Beside->front() : xresource::full_guid{}, As);
+                if (auto Err = What.Serialize(false, add_clips::DescriptorOf(Project, bSkin ? L"GeomSkin" : L"Skeleton", Id).wstring(), C); Err) return false;
+                (void)g_LibMgr.MakeDescriptorDirty(m_Document.m_LibraryGuid, G, false); return true;      // (its two files are on the disk: nothing is left to save)
+            };
+            xresource::instance_guid Bones; Bones.GenerateGUID(); if (bModel) D.m_PreviewSkin.m_Instance.GenerateGUID(); m_AddOn = Name + " Skeleton";
+            if (!Make(false, Bones.m_Value, m_AddOn, D)) return "a skeleton for them could not be saved";
+            if (bModel)
+            {
+                xgeom_skin::descriptor Body; Body.SetupNew(); Body.m_ImportAsset = D.m_ImportAsset; Body.m_bImportSkeletonAndAnimation = false; Body.m_SkeletonRef.m_Instance = Bones; Body.m_AllMeshesDetails.m_Name = Name;
+                if (!Make(true, D.m_PreviewSkin.m_Instance.m_Value, Name, Body)) return "the model in them could not be saved";
+            }
+            m_DropWait = { Bones.m_Value, Paths }; return std::format("making {}: {}", m_AddOn, pBody ? "their own belongs to its model" : "no skeleton here has their bones");
+        }
+
+        // The skeleton made for a drop is converted: the drop goes on
+        void AwaitSkeleton() noexcept
+        {
+            if (!m_DropWait.m_Skeleton) return; using state = xresource_editor::library_db::info_node::state; bool bDone = false, bBad = false;
+            xresource_editor::g_LibMgr.getNodeInfo(xresource::full_guid{ { m_DropWait.m_Skeleton }, xrsc::skeleton_type_guid_v }, [&](const xresource_editor::library_db::info_node& N) { bDone = N.m_bHasResource && N.m_State == state::IDLE; bBad = N.m_State == state::ERRORS || N.m_State == state::BEEN_EDITED_ERRORS; });
+            if (bBad) { m_DropWait = {}; m_AddNote = m_AddOn + ", made for these files, could not be converted (Logs panel)"; m_bAddFailed = true; }
+            else if (bDone) { const auto W = std::exchange(m_DropWait, {}); (void)AddClips(W.m_Paths, true); }
+        }
+
         // Adds files as sources (AddClips, a drop on the Map). Paths: relative to the project, or absolute; what is outside the project is copied in. The first of the two undo steps
-        std::string AddClips(const std::vector<std::filesystem::path>& Paths) noexcept
+        std::string AddClips(const std::vector<std::filesystem::path>& Paths, bool bWaited = false) noexcept
         {
             auto* pDesc = Desc(); m_bAddFailed = true;
             const auto Say = [&](std::string S) { m_AddNote = std::move(S); return "AddClips: " + m_AddNote; };
             if (!pDesc) return Say("nothing loaded");
-            if (pDesc->m_SkeletonRef.empty()) return Say("choose the package's Skeleton first (Description panel)");
+            if (m_DropWait.m_Skeleton) return "AddClips: " + m_AddNote;
             const auto Project = ProjectPath(); std::vector<std::filesystem::path> From; for (const auto& P : Paths) From.push_back(P.is_absolute() ? P : Project / P);
             const auto Files = add_clips::Gather(From); if (Files.empty()) return Say("no animation files there (.fbx, .bvh, .glb, .gltf)");
-            const auto Ways = add_clips::WaysIn(Project, pDesc->m_SkeletonRef.m_Instance.m_Value);
+            std::uint64_t Skeleton = pDesc->m_SkeletonRef.m_Instance.m_Value, Skin = 0; std::vector<add_clips::file_names> Read; m_AddOn.clear();
+            if (!Skeleton) { for (const auto& F : Files) Read.push_back(add_clips::Read(F)); if (std::ranges::all_of(Read, [](const auto& N) { return N.m_Takes.empty(); })) return Say("no clips in these files"); if (auto Why = FindSkeleton(Project, Files, Read, From, bWaited, Skeleton, Skin); !Skeleton) { auto S = Say(std::move(Why)); m_bAddFailed = !m_DropWait.m_Skeleton; return S; } }
+            const auto Ways = add_clips::WaysIn(Project, Skeleton);
 
             // two Retargets from the same skeleton: the one this package already uses the most is taken, with its way of reading the root
             const auto Uses = [&](std::uint64_t R) { int n = 0; for (const auto& S : pDesc->m_ImportSources) n += S.bAsset() && S.m_Retarget.m_Instance.m_Value == R; return n; };
@@ -6188,13 +6261,14 @@ namespace xanim_package_editor
                 for (auto P : From) { P = P.lexically_normal(); if (!P.has_filename()) P = P.parent_path(); if (const auto R = File.lexically_normal().lexically_relative(P); !R.empty() && R != L"." && *R.begin() != L"..") return (_wcsicmp(Home.filename().c_str(), P.filename().c_str()) == 0 ? Home : Home / P.filename()) / R.parent_path(); }
                 return Home;
             };
-            std::set<std::uint64_t> RootWalks; std::vector<xanim_package_desc::import_source> New; std::vector<std::string> Strange, Failed; int Had = 0, nClips = 0, nCopied = 0;
+            std::set<std::uint64_t> RootWalks; std::vector<xanim_package_desc::import_source> New; std::vector<std::string> Strange, Failed; int Had = 0, nStill = 0, nClips = 0, nCopied = 0;
             for (const auto& File : Files)
             {
                 std::error_code Ec; const bool bOutside = InProject(File).empty(); bool bThere = false; const auto In = bOutside ? xresource_editor::external_files::PlaceFor(File, FolderFor(File), bThere) : File;
                 const auto Rel = InProject(In).wstring();
                 if (std::ranges::any_of(pDesc->m_ImportSources, [&](const auto& S) { return S.bAsset() && _wcsicmp(S.m_Path.c_str(), Rel.c_str()) == 0; })) { ++Had; continue; }
-                const auto Names = add_clips::Read(File); const add_clips::way_in* pWay = nullptr; float Best = 0; int BestUses = -1;
+                const auto Names = Read.empty() ? add_clips::Read(File) : std::move(Read[std::size_t(&File - Files.data())]); const add_clips::way_in* pWay = nullptr; float Best = 0; int BestUses = -1;
+                if (Names.m_Takes.empty()) { ++nStill; continue; }      // (a model without an animation)
                 for (const auto& W : Ways) if (add_clips::Fits(Names, W.m_Bones) > 0.6f)      // (the most alike; of equals the one whose skeleton came from the same folder, then the one used most here)
                 {
                     const float f = add_clips::Alike(Names, W.m_Bones); const int n = Uses(W.m_Retarget) + (!W.m_Folder.empty() && W.m_Folder == std::filesystem::path(File).lexically_normal().parent_path() ? 100000 : 0);
@@ -6218,18 +6292,29 @@ namespace xanim_package_editor
                 nClips += int(S.m_Clips.size());
             }
             for (auto& S : New) if (RootWalks.contains(S.m_Retarget.m_Instance.m_Value) && !Uses(S.m_Retarget.m_Instance.m_Value)) S.m_RootMotionFrom = xanim_package_desc::root_motion_from::ROOT_BONE;      // (their maker says where the character goes: one of them tells for the set, a turn on the spot does not go anywhere)
-            std::string Left; if (Had) Left += std::format("; {} already here", Had); if (!Strange.empty()) Left += std::format("; {} for a body this project has no Retarget from: {}{}", Strange.size(), Strange.front(), Strange.size() > 1 ? "..." : "");
+            std::string Left; if (Had) Left += std::format("; {} already here", Had); if (nStill) Left += std::format("; {} without a clip in {}", nStill, nStill > 1 ? "them" : "it"); if (!Strange.empty()) Left += std::format("; {} for a body this project has no Retarget from: {}{}", Strange.size(), Strange.front(), Strange.size() > 1 ? "..." : "");
             if (!Failed.empty()) Left += std::format("; {} could not be copied: {}{}", Failed.size(), Failed.front(), Failed.size() > 1 ? "..." : ""); if (nCopied) Left += std::format("; copied into {}", xstrtool::To(InProject(Home).wstring()));
             if (New.empty()) return Say("nothing new" + Left);
             std::vector<std::wstring> Added; for (const auto& S : New) Added.push_back(S.m_Path); const auto nFiles = New.size();
-            if (const auto E = DirectOneStep(std::format("Add {} clip file(s)", nFiles), [&](desc& D) -> std::string { for (auto& S : New) D.m_ImportSources.push_back(std::move(S)); return {}; }); !E.empty()) return Say(E);
+            if (const auto E = DirectOneStep(std::format("Add {} clip file(s)", nFiles), [&](desc& D) -> std::string
+            {
+                if (D.m_SkeletonRef.empty()) { D.m_SkeletonRef.m_Instance.m_Value = Skeleton; if (D.m_PreviewSkin.empty()) D.m_PreviewSkin.m_Instance.m_Value = Skin; }
+                for (auto& S : New) D.m_ImportSources.push_back(std::move(S)); return {};
+            }); !E.empty()) return Say(E);
             m_NewSources = std::move(Added); m_bAddFailed = false;
             (void)m_Undo.Query("Save"); (void)m_Undo.Query("Compile");
-            return Say(std::format("{} clips from {} files: reading their motion{}", nClips, nFiles, Left));
+            auto Told = Say(std::format("{} clips from {} files{}: reading their motion{}", nClips, nFiles, m_AddOn.empty() ? "" : " on " + m_AddOn, Left)); m_bAddFailed = false; return Told;
         }
 
         // The second step: the first compile is in, so each new clip's motion says what it is
-        void SettleNewClips() noexcept
+        // The same for the clips the package has (the Map's wand): one made by hand, or by a model that brought its clips along, where nobody has said what they are
+        std::string ReadClips() noexcept
+        {
+            auto* pDesc = Desc(); if (!pDesc || !Package()) return "ReadClips: nothing is converted yet"; if (!m_NewSources.empty()) return "ReadClips: " + m_AddNote;
+            for (const auto& S : pDesc->m_ImportSources) if (S.bAsset()) m_NewSources.push_back(S.m_Path); if (m_NewSources.empty()) return "ReadClips: no clips from files";
+            m_AddOn.clear(); m_bAddFailed = false; SettleNewClips(true); return "ReadClips: " + m_AddNote;
+        }
+        void SettleNewClips(bool bAgain = false) noexcept
         {
             if (m_NewSources.empty()) return; const auto Sources = std::move(m_NewSources); m_NewSources.clear();
             auto* pPackage = Package(); auto* pSkeleton = pPackage ? xresource::g_Mgr.getResource(m_SkeletonRef) : nullptr; if (!pSkeleton) return;
@@ -6238,12 +6323,17 @@ namespace xanim_package_editor
             xanimation::details::rigid_worlds W; xanimation::details::Worlds(SD.view(), SD.m_Rest, W); const float Stand = W.m_P[std::size_t(SD.m_Warp.m_Hips)].m_Y;
             const auto Limbs = xanimation::FindClimbLimbs(SD, pSkeleton->getRoles()); using request = xanimation::clip_request;
             int nLoops = 0, nMoves = 0, nActions = 0, nLegs = 0, nWild = 0, nJumps = 0, nClimbs = 0, nAims = 0, nWaits = 0;
-            const auto E = DirectOneStep("What the new clips are", [&](desc& D) -> std::string
+            const auto E = DirectOneStep(bAgain ? "What the clips are" : "What the new clips are", [&](desc& D) -> std::string
             {
                 struct row { xanim_package_desc::clip* m_pC; xanimation::clip_guess m_G; int m_i; request m_Is = request::NONE; bool m_bPose = false, m_bWaits = false; }; std::vector<row> Rows, Still;
                 for (auto& S : D.m_ImportSources) if (S.bAsset() && std::ranges::find(Sources, S.m_Path) != Sources.end())
                     for (auto& C : S.m_Clips) if (const int i = C.m_bDelete ? -1 : FindCompiledClip(*pPackage, C); i >= 0)
                     {
+                        if (bAgain)
+                        {
+                            if (std::ranges::any_of(C.m_Events, [](const auto& Ev) { return Ev.m_Name == "Strike" || Ev.m_Name == "React"; })) continue;      // (the fight's: its markers are more than where they are on the Map)
+                            std::erase_if(C.m_Events, [](const auto& Ev) { return Ev.m_Name == "NoMatch" || Ev.m_Name == "OpenEnd" || Ev.m_Name == "Air" || Ev.m_Name == "Traverse" || Ev.m_Name == "Aim"; }); C.m_RootMotion = xanim_package::root_motion_mode::XZ_ONLY;
+                        }
                         auto M = xanimation::PackageClip(SD, *pPackage, i); auto G = xanimation::GuessPackageClip(SD, M, Stand); if (xanimation::NameSaysAction(C.m_Name)) { G.m_bAction = true; G.m_bEndsMoving = false; }
                         const bool bPose = M.m_Length <= 0.15f || (S.m_Clips.size() > 1 && G.m_Far < 1e-4f * Stand && G.m_Travel < 1e-4f * Stand); if (bPose || (G.m_Far < 0.005f * Stand && G.m_Travel < 0.005f * Stand)) { Still.push_back({ &C, G, i, request::NONE, bPose }); continue; }
                         const auto R = xanimation::ReadPackageRequest(SD, Limbs, *pPackage, i, Stand); const auto Is = xanimation::RequestOf(R, C.m_Name);
@@ -6289,7 +6379,7 @@ namespace xanim_package_editor
             });
             if (nLegs > 2 && nWild * 2 > nLegs) { m_AddNote = "added, but the legs go where legs do not: the Retarget chosen for these files (Description, ImportSources) is made for another body"; m_bAddFailed = true; return; }
             if (!E.empty() && E != "no change") { m_AddNote = "added, but what each clip is could not be set: " + E; m_bAddFailed = true; return; }
-            m_AddNote = "added: "; const auto Told = [&](int n, const char* pOne, const char* pMany) { if (n) m_AddNote += std::format("{}{} {}", m_AddNote.ends_with(": ") ? "" : ", ", n, n == 1 ? pOne : pMany); };
+            m_AddNote = bAgain ? "read: " : m_AddOn.empty() ? "added: " : "added on " + m_AddOn + ": "; const auto Told = [&](int n, const char* pOne, const char* pMany) { if (n) m_AddNote += std::format("{}{} {}", m_AddNote.ends_with(": ") ? "" : ", ", n, n == 1 ? pOne : pMany); };
             Told(nLoops, "loop", "loops"); Told(nWaits, "idle variation", "idle variations"); Told(nMoves, "start, stop or turn", "starts, stops and turns"); Told(nJumps, "jump, fall or landing", "jumps, falls and landings"); Told(nClimbs, "climb", "climbs"); Told(nAims, "aiming pose", "aiming poses"); Told(nActions, "action", "actions");
             if (E.empty()) { (void)m_Undo.Query("Save"); (void)m_Undo.Query("Compile"); }
         }
@@ -6362,6 +6452,7 @@ namespace xanim_package_editor
                 std::fflush(stdout); s_bTell = false;
             }
             m_ClipMap.Build(*pPackage, *pSkeleton, std::move(Names), Uses);
+            m_ClipMap.m_bUnread = m_NewSources.empty(); for (const auto& S : pDesc->m_ImportSources) for (const auto& C : S.m_Clips) if (!C.m_bDelete) { const auto U = DescUse(C); m_ClipMap.m_bUnread &= !U.m_bLoop && !U.m_bOpenEnd && !U.m_bAction; }
             return m_ClipMap.Built();
         }
         void RenderClipMap() noexcept
@@ -6369,7 +6460,7 @@ namespace xanim_package_editor
             const ImVec2 P0 = ImGui::GetCursorScreenPos(), Room = ImGui::GetContentRegionAvail();
             if (!m_AddNote.empty())
             {
-                if (!m_NewSources.empty() && !m_bAddFailed) { ImGui::TextUnformatted(m_AddNote.c_str()); ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), { -FLT_MIN, 4 }, ""); }
+                if ((!m_NewSources.empty() || m_DropWait.m_Skeleton) && !m_bAddFailed) { ImGui::TextUnformatted(m_AddNote.c_str()); ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), { -FLT_MIN, 4 }, ""); }
                 else { ImGui::PushTextWrapPos(0); if (m_bAddFailed) ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.2f, 1), "%s", m_AddNote.c_str()); else ImGui::TextDisabled("%s", m_AddNote.c_str()); ImGui::PopTextWrapPos(); if (ImGui::IsItemClicked()) m_AddNote.clear(); }
             }
             RenderClipMapBody();
@@ -6403,6 +6494,7 @@ namespace xanim_package_editor
                 return;
             }
             if (const int c = m_ClipMap.Draw(*Package(), m_iSelectedClip, m_TimeSeconds, xanimation::g_LiveClips.Of(m_Document.m_Guid.m_Instance.m_Value)); c >= 0 && SelectDescriptorClipNamed(m_ClipMap.m_Names[std::size_t(c)])) { m_ClipMap.m_iShown = m_iSelectedClip; StartPlaying(); }
+            if (std::exchange(m_ClipMap.m_bRead, false)) (void)m_Undo.Query("ReadClips");
             if (const int c = std::exchange(m_ClipMap.m_iMoved, -1); c >= 0 && c < int(m_ClipMap.m_Names.size())) (void)m_Undo.Query(std::format("ClipUse -Clip {} -As {}", xeditor::Quote(m_ClipMap.m_Names[std::size_t(c)]), xeditor::Quote(clip_map_view::Name(m_ClipMap.m_MovedTo))));      // (dropped on a picture)
         }
 
@@ -6958,6 +7050,7 @@ namespace xanim_package_editor
             std::vector<std::filesystem::path> Paths; for (std::size_t i = 0; i <= A.size();) { const auto j = std::min(A.size(), A.find('|', i)); if (j > i) Paths.emplace_back(xstrtool::To(A.substr(i, j - i))); i = j + 1; }
             return S.AddClips(Paths);
         }
+        case kind::read_clips: return S.ReadClips();
         case kind::clip_map:
         {
             if (!S.BuildClipMap()) return "ClipMap: nothing to show (" + (S.m_ErrorMessage.empty() ? std::string("the package has no clips") : S.m_ErrorMessage) + ")" + (S.m_AddNote.empty() ? "" : "  note: " + S.m_AddNote);

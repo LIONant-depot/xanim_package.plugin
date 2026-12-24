@@ -50,6 +50,7 @@ namespace xanim_package_editor
         bool                                    m_bLow = false;
         int                                     m_iShown = -1;      // the selected clip the map was last turned to
         int                                     m_iPress = -1;      // the clip under the mouse as its button went down: what a drag takes
+        bool                                    m_bUnread = false, m_bRead = false;     // nobody has said what the clips are; the wand was pressed (the panel reads them, then clears this)
         int                                     m_iMoved = -1;      // a clip was dropped on a picture (the panel makes it that, then clears this)
         kind                                    m_MovedTo = kind::MOVE;
         std::vector<place>                      m_Places;           // as drawn last (the ClipMap command tells them)
@@ -66,7 +67,7 @@ namespace xanim_package_editor
         {
             Clear(); m_pPkg = &Pkg; m_pPkgClips = Pkg.m_pClips; m_SD = xanimation::MakeSkeleton(Skel); m_Names = std::move(Names); m_Names.resize(Pkg.m_nClips); m_Mirrors.assign(Pkg.m_nClips, 0);
             for (int c = 0; c < int(Pkg.m_nClips); ++c) { m_Clips.push_back(xanimation::PackageClip(m_SD, Pkg, c, Uses[std::size_t(c)])); m_Mirrors[std::size_t(c)] = xanimation::isMirrorable(m_SD, Pkg, c); }
-            m_Map = xanimation::MapPackage(m_SD, m_Clips); m_Lofty.assign(Pkg.m_nClips, {}); m_Aim = {};
+            m_Map = xanimation::MapPackage(m_SD, m_Clips); if (xanimation::StandsSideOn(m_SD, m_Clips, m_Map) != 0) m_Mirrors.assign(Pkg.m_nClips, 0); m_Lofty.assign(Pkg.m_nClips, {}); m_Aim = {};
             const auto Limbs = xanimation::FindClimbLimbs(m_SD, Skel.getRoles()); float HipsUp = 1; { xanimation::details::rigid_worlds Wr; xanimation::details::Worlds(m_SD.view(), m_SD.m_Rest, Wr); if (m_SD.m_Warp.valid()) HipsUp = std::max(1e-3f, Wr.m_P[std::size_t(m_SD.m_Warp.m_Hips)].m_Y); }
             std::vector<int> Aims;
             for (auto& S : m_Map.m_Spots) if (S.m_Clip >= 0 && !Uses[std::size_t(S.m_Clip)].m_bAction && xanimation::isIdleVariation(S, m_Clips[std::size_t(S.m_Clip)].m_Length, m_Clips[std::size_t(S.m_Clip)].m_bLoop, m_Map.gait(0))) S.m_Kind = kind::STAND;      // (what he does while he stands)
@@ -376,7 +377,7 @@ namespace xanim_package_editor
             }
             m_iShown = iPlaying;
 
-            const float Btn = ImGui::GetFrameHeight() * 1.35f; const auto Col = [](ImGuiCol C, float a = 1) { return ImGui::GetColorU32(C, a); };
+            const double Now0 = ImGui::GetTime(); const float Btn = ImGui::GetFrameHeight() * 1.35f; const auto Col = [](ImGuiCol C, float a = 1) { return ImGui::GetColorU32(C, a); };
             const ImU32 Warn = ImGui::GetColorU32(ImVec4(0.95f, 0.65f, 0.2f, 1.0f));
             for (const kind K : s_Kinds)
             {
@@ -404,6 +405,13 @@ namespace xanim_package_editor
                 if (iLow >= 0 && PictureButton("##low", Btn, false, [&](ImDrawList* pD, ImVec2 O) { Figure(pD, Pkg, iLow, 0, { O.x, O.y + Btn * 0.38f }, Btn * 0.8f, false, 1); })) m_bLow = !m_bLow;
                 if (ImGui::IsItemHovered()) xeditor::hint::Text(m_bLow ? "Upright\nShow the clips that go upright." : "Low\nShow the clips that go crouched.");
             }
+            ImGui::SameLine(0, 14);      // (the wand: every clip read from its motion; it glows while nobody has said what any of them is)
+            if (PictureButton("##read", Btn, m_bUnread, [&](ImDrawList* pD, ImVec2 O)
+            {
+                const ImU32 C = m_bUnread ? Col(ImGuiCol_CheckMark, 0.6f + 0.4f * float(std::sin(Now0 * 4))) : Col(ImGuiCol_Text); const float r = Btn * 0.3f; pD->AddLine({ O.x - r, O.y + r }, { O.x + r * 0.25f, O.y - r * 0.25f }, C, 2.5f);
+                for (const auto& [x, y, s] : { std::array{ 0.55f, -0.55f, 0.45f }, std::array{ -0.35f, -0.65f, 0.25f }, std::array{ 0.75f, 0.25f, 0.25f } }) { const ImVec2 P{ O.x + r * x, O.y + r * y }; pD->AddLine({ P.x - r * s, P.y }, { P.x + r * s, P.y }, C, 1.5f); pD->AddLine({ P.x, P.y - r * s }, { P.x, P.y + r * s }, C, 1.5f); }
+            })) m_bRead = true;
+            if (ImGui::IsItemHovered()) xeditor::hint::Text("Read the clips\nWhat each one is, from its motion: a loop, a start, a stop, a turn, a jump, a climb, an action.\n%s", m_bUnread ? "Nobody has said it for these yet." : "It replaces what was set by hand; undo brings that back.");
             ImGui::NewLine();
 
             // (what is under the mouse is told at the bottom of the panel, where it covers nothing)
