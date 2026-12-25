@@ -1537,6 +1537,15 @@ namespace xanim_package_compiler
                 LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': leg {} planted over {} contacts - the foot slides {:.1f} cm -> {:.1f} cm in all; {} frames solved, largest miss {:.1f} cm"
                     , Raw.m_Anim.m_Name, l, C.size(), Before * 100, Skate(Feet(Lg.m_Foot)) * 100, Res.m_nFrames, Res.m_MaxMiss * 100));
             }
+            // (on the spot, and some leg never stood over the ground: its feet go back unevenly. Then all of them are asked while they go back at all, FindStance: all legs or none, as the events are)
+            if (bSpot && Raw.m_AutoContacts.size() == Rig.m_Legs.size() && std::any_of(Raw.m_AutoContacts.begin(), Raw.m_AutoContacts.end(), [](const auto& L) { return L.m_C.empty(); }))
+            {
+                std::vector<std::vector<xanimation::contact_interval>> St; for (const auto& Lg : Rig.m_Legs) St.push_back(xanimation::FindStance(Feet(Lg.m_bToes ? Lg.m_Ball : Lg.m_Foot), Raw.m_Spot * (-1.0f / Hip), Fps));
+                const auto nStand = std::count_if(St.begin(), St.end(), [](const auto& C) { return !C.empty(); });
+                if (std::size_t(nStand) == St.size()) for (std::size_t l = 0; l < St.size(); ++l) Raw.m_AutoContacts[l].m_C = St[l];
+                std::string Say; for (std::size_t l = 0; l < St.size(); ++l) { Say += std::format(" leg {}:", l); for (const auto& C : St[l]) Say += std::format(" {}-{} ({:.1f} cm)", C.m_First, C.m_Last, C.m_Skate * float(C.m_Last - C.m_First) / Fps * Hip * 100); }
+                LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': its feet go back unevenly - {} of {} legs stand by the way they go{} (what each slides over the ground, left to the foot lock):{}", Raw.m_Anim.m_Name, nStand, St.size(), std::size_t(nStand) == St.size() ? "" : ", so none is taken", Say));
+            }
             if (Dur > 0 && ContactT > 0.1)
             {
                 const float RootSpeed = RootDist * Hip / Dur, FeetSpeed = RootSpeed - float(SlideAlong / ContactT) * Hip;      // (a planted foot drifting forward: the feet carry the body less far than the root says)
