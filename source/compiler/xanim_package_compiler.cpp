@@ -684,7 +684,7 @@ namespace xanim_package_compiler
                 {
                     xanimation::details::rigid_worlds W; xanimation::details::Worlds(SV, RestP, W);
                     auto Side = W.m_P[Rig.m_Legs.front().m_Thigh] - W.m_P[Rig.m_Legs.back().m_Thigh]; Side.m_Y = 0;
-                    const auto Fwd = Side.Cross(xmath::fvec3(0, 1, 0)).NormalizeSafeCopy();
+                    const auto Fwd = xanimation::RestForward(Rig, W.m_P);
                     const auto RestHipsInv = W.m_R[Rig.m_Hips].ConjugateCopy();
                     xanimation::pose P; P.resize(nSkelBones);
                     int Arm0 = -1, Arm1 = -1;          // (the upper arms, Arm0 on the side of the first leg; none: the hips alone)
