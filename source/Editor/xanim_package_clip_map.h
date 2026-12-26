@@ -1,7 +1,7 @@
 #ifndef XANIM_PACKAGE_CLIP_MAP_H
 #define XANIM_PACKAGE_CLIP_MAP_H
 #pragma once
-// THE CLIP MAP, drawn (xLION_Docs areas/animation/plans/playable_character_ux_2026-12-24.md): the package seen from above its character. Forward is up; each clip
+// THE CLIP MAP, drawn: the package seen from above its character. Forward is up; each clip
 // is a small figure at the way it goes and how fast, one ring per gait; a place the set has no clip for is a dashed circle, one served by the other side's
 // clip mirrored is dim. The icons on top pick what is shown: loops, starts, stops, pivots, turns, changes of speed, stands, jumps, climbs, aiming poses, actions. Nothing is typed and nothing
 // is named: the places come from the clips' motion (xAnimation's clip map, the one the game plays from), for any skeleton with legs.
