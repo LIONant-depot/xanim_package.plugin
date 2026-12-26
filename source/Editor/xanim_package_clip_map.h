@@ -249,11 +249,16 @@ namespace xanim_package_editor
             for (int g = 1; g <= G.m_n; ++g) pD->AddCircle(G.m_O, G.m_Step * float(g), Col(ImGuiCol_Text, 0.16f), 96, 1.5f);
             for (int k = 0; k < 8; ++k) pD->AddLine(G.At(float(k) * 0.7853982f, G.m_Step * 0.45f), G.At(float(k) * 0.7853982f, G.m_Step * float(G.m_n)), Col(ImGuiCol_Text, 0.07f));
             {   const ImVec2 T = G.At(0, G.m_Step * float(G.m_n) + G.m_Fig * 0.95f); const float h = 7; if (T.y > P0.y + 2) pD->AddTriangleFilled({ T.x, T.y - h }, { T.x - h, T.y + h * 0.5f }, { T.x + h, T.y + h * 0.5f }, Col(ImGuiCol_Text, 0.5f)); }      // (forward)
-            if (bRound) for (int g = 0; g < int(m_Map.m_Gaits.size()); ++g)
-            {
-                const auto Txt = std::format("{:.1f} m/s", m_Map.m_Gaits[std::size_t(g)]); const float Px = ImGui::GetFontSize() * 0.75f, W = ImGui::GetFont()->CalcTextSizeA(Px, 1e9f, 0, Txt.c_str()).x; const ImVec2 T = G.At(-0.3927f, G.m_Step * float(g + 1)); pD->AddText(ImGui::GetFont(), Px, { T.x - 0.5f * W, T.y - 0.5f * Px }, Col(ImGuiCol_Text, 0.45f), Txt.c_str());
-            }
             return G;
+        }
+        // The speed of each ring, last: over the figures that stand on it, on a little of the window's own colour (under them a walk's 0.7 m/s could not be read)
+        void RingSpeeds(ImDrawList* pD, const rings& G) const
+        {
+            if (!G.m_bRound) return;
+            for (int g = 0; g < int(m_Map.m_Gaits.size()); ++g)
+            {
+                const auto Txt = std::format("{:.1f} m/s", m_Map.m_Gaits[std::size_t(g)]); const float Px = ImGui::GetFontSize() * 0.75f, W = ImGui::GetFont()->CalcTextSizeA(Px, 1e9f, 0, Txt.c_str()).x; const ImVec2 T = G.At(-0.3927f, G.m_Step * float(g + 1)); pD->AddRectFilled({ T.x - 0.5f * W - 3, T.y - 0.5f * Px - 1 }, { T.x + 0.5f * W + 3, T.y + 0.5f * Px + 1 }, ImGui::GetColorU32(ImGuiCol_WindowBg, 0.75f), 3); pD->AddText(ImGui::GetFont(), Px, { T.x - 0.5f * W, T.y - 0.5f * Px }, ImGui::GetColorU32(ImGuiCol_Text, 0.75f), Txt.c_str());
+            }
         }
 
         // THE LIVE VIEW: while the game plays, the clip its character is using lights up where it lies, the last ones fade behind it, and a needle shows where
@@ -308,7 +313,7 @@ namespace xanim_package_editor
                 const ImVec2 P = PlaceOf(Q.m_Clip, Q.m_bMirrored); const bool bHot = std::hypot(P.x - Mouse.x, P.y - Mouse.y) < 9; pD->AddCircleFilled(P, bHot ? 6.0f : 4.0f, Col(ImGuiCol_Text, bHot ? 0.9f : 0.5f));
                 if (bHot && bClick) { m_Follow = Q.m_Entity; m_Lit.clear(); break; }
             }
-            pD->PopClipRect();
+            RingSpeeds(pD, G); pD->PopClipRect();
             m_LiveTold = std::format("{}{}{} at {:.2f} s, asked {:.1f} units/s {}, {} character{}", m_Names[std::size_t(L.m_Clip)], L.m_bMirrored ? " (mirrored)" : "", m_Lit.back().m_With >= 0 ? std::format(" with {:.0f}% of {}", L.m_Mix * 100, m_Names[std::size_t(m_Lit.back().m_With)]) : "", L.m_Time, L.m_AskSpeed, WayText(L.m_AskWay), Live.size(), Live.size() == 1 ? "" : "s");
             if (const auto& E = m_Lit.back(); E.m_With >= 0) Footer(Pkg, L.m_Clip, std::format("{} + {}", m_Names[std::size_t(E.m_Clip)], m_Names[std::size_t(E.m_With)]), std::format("{:.0f}% and {:.0f}%", (1 - E.m_Mix) * 100, E.m_Mix * 100)); else Footer(Pkg, L.m_Clip, "", "");
         }
@@ -513,7 +518,7 @@ namespace xanim_package_editor
                     }
                     if (Q.m_Clips.size() > 1) pD->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.8f, { Q.m_At.x + 0.3f * Fig, Q.m_At.y + 0.2f * Fig }, Col(ImGuiCol_Text, 0.8f), std::to_string(Q.m_Clips.size()).c_str());
                 }
-            pD->PopClipRect();
+            RingSpeeds(pD, G); pD->PopClipRect();
             if (iHot >= 0)
             {
                 const auto& Q = m_Places[std::size_t(iHot)];
