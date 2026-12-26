@@ -1470,7 +1470,7 @@ namespace xanim_package_compiler
         void CleanUpRaw(raw_clip& Raw, const xskeleton_desc::bone_manifest& Manifest, bool bPlant)
         {
             const auto& Bones = Manifest.m_Bones;
-            const int nB = static_cast<int>(Bones.size()), nF = Raw.m_Anim.m_nFrames;
+            const int nB = static_cast<int>(Bones.size()); int nF = Raw.m_Anim.m_nFrames;
             if (nB == 0 || nF < 2) return;
             std::vector<std::int32_t> Parents(nB); std::vector<std::string_view> Names(nB); xanimation::pose Rest; Rest.resize(nB);
             for (int b = 0; b < nB; ++b)
@@ -1494,7 +1494,11 @@ namespace xanim_package_compiler
                 for (int f = 0; f < nF; ++f) { for (int b = 0; b < nB; ++b) Q.set(b, Frames[static_cast<std::size_t>(f) * nB + b]); xanimation::details::WorldRP(SV, Q, R, P); F[static_cast<std::size_t>(f)] = P[static_cast<std::size_t>(Foot)] * (1.0f / Hip); }
                 return F;
             };
-            const float Fps = static_cast<float>(std::max(1, Raw.m_Anim.m_FPS));
+            float Fps = static_cast<float>(std::max(1, Raw.m_Anim.m_FPS));
+            // (a clip made on the spot is measured on what is played, the curve through its keys, 60 times a second or more: a galloping fox's foot is down for one of its file's 24 keys a second,
+            // and one position has no speed. Nothing of it is written back)
+            const int nKeys = nF, Times = std::max(1, static_cast<int>(std::ceil(60.0f / Fps))); std::vector<xmath::transform3> Keys;
+            if (Times > 1) { Keys = std::move(Frames); Frames = xanimation::Finer(xanimation::clip_view{ Keys, nB, nF, Raw.m_Anim.m_FPS, false }, Times); nF = (nKeys - 1) * Times + 1; Fps *= float(Times); }
             bool bChanged = false;
             // MADE ON THE SPOT: the body walks and stays, the ground goes by under its feet. Everything below is asked of the walk as it is over the ground
             const auto LowestOf = [&](int Foot) { int Low = Foot; for (int b = 0; b < nB; ++b) { int p = b; while (p >= 0 && p != Foot) p = Parents[p]; if (p == Foot && RestP[static_cast<std::size_t>(b)].m_Y < RestP[static_cast<std::size_t>(Low)].m_Y) Low = b; } return Low; };      // (an animal's foot is the heel, high up: paw and toe hang from it)
@@ -1503,13 +1507,14 @@ namespace xanim_package_compiler
                 const auto S = xanimation::TravelOnTheSpot(Low, Feet(Rig.m_Hips), Fps, 1.0f, RestY); Raw.m_Spot = S ? S->m_Velocity * Hip : xmath::fvec3(0, 0, 0);
                 if (S) LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': made on the spot - its standing feet go by at {:.2f} units a second ({:.2f} {:.2f}), some foot for {:.0f} % of the clip: that is how fast it goes", Raw.m_Anim.m_Name, Raw.m_Spot.Length(), Raw.m_Spot.m_X, Raw.m_Spot.m_Z, 100 * S->m_Share));
             }
-            const bool bSpot = Raw.m_Spot.LengthSq() > 0; const auto Over = [&](std::vector<xmath::fvec3> F) { if (bSpot) for (int f = 0; f < nF; ++f) F[static_cast<std::size_t>(f)] += Raw.m_Spot * (float(f) / (Fps * Hip)); return F; };
+            const bool bSpot = Raw.m_Spot.LengthSq() > 0; if (!bSpot && Times > 1) { Frames = std::move(Keys); nF = nKeys; Fps /= float(Times); }
+            const auto Over = [&](std::vector<xmath::fvec3> F) { if (bSpot) for (int f = 0; f < nF; ++f) F[static_cast<std::size_t>(f)] += Raw.m_Spot * (float(f) / (Fps * Hip)); return F; };
             if (bSpot && bPlant) { bPlant = false; LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': PlantFeet skipped (it is made on the spot: its feet slide back under it)", Raw.m_Anim.m_Name)); }
             // ROOT AGAINST FEET (2026-12-21): a travelling clip's planted feet move backward under the body at the body's speed; where the root
             // travels faster or slower than its feet the clip skates whatever the engine does (UAL1 Sprint_Loop: root 8.25 m/s, feet ~5.6)
             const auto Hp = Over(Feet(Rig.m_Hips));
             float RootDir[2] = { Hp.back().m_X - Hp.front().m_X, Hp.back().m_Z - Hp.front().m_Z };
-            const float RootDist = std::hypot(RootDir[0], RootDir[1]), Dur = float(nF - 1) / std::max(1.0f, static_cast<float>(Raw.m_Anim.m_FPS));
+            const float RootDist = std::hypot(RootDir[0], RootDir[1]), Dur = float(nF - 1) / Fps;
             if (RootDist > 1e-4f) { RootDir[0] /= RootDist; RootDir[1] /= RootDist; }
             double SlideAlong = 0, ContactT = 0;
             std::vector<float> RootY; for (const auto& V : Feet(0)) RootY.push_back(V.m_Y);      // (the root's height: a clip that ends on another floor, or falling, has its feet down on its own)

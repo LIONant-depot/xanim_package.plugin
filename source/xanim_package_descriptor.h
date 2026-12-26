@@ -441,7 +441,7 @@ namespace xanim_package_desc
         bool                              m_bDelete        = false;// excluded from the compiled output entirely - still visible in Details, so it can be re-enabled later
         bool                              m_bLoop          = false;
         bool                              m_bMirrorable    = true;  // motion matching may also play it mirrored (the skeleton's mirror table: the other side for free); off for one-sided moves (a right-hand weapon swing)
-        int                               m_DownsampleFPS  = 0;    // 0 = keep the imported rate (the importer always samples at 60fps) - lowering this (e.g. to 30) only ever trades quality for memory, never fixes anything; no upsampling, nothing to invent above the imported rate
+        int                               m_DownsampleFPS  = 0;    // 0 = keep the imported rate (the importer reads a file at its own rate, 60 at most) - lowering this (e.g. to 30) only ever trades quality for memory, never fixes anything; no upsampling, nothing to invent above the imported rate
         int                               m_TrimStartFrame = -1;   // frame index, in the FINAL (post-resample) domain; -1 = from the start
         int                               m_TrimEndFrame   = -1;   // frame index; -1 = to the end
         xanim_package::root_motion_mode   m_RootMotion     = xanim_package::root_motion_mode::NONE;
