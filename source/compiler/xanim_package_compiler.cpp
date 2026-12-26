@@ -1509,7 +1509,22 @@ namespace xanim_package_compiler
             }
             const bool bSpot = Raw.m_Spot.LengthSq() > 0; if (!bSpot && Times > 1) { Frames = std::move(Keys); nF = nKeys; Fps /= float(Times); }
             const auto Over = [&](std::vector<xmath::fvec3> F) { if (bSpot) for (int f = 0; f < nF; ++f) F[static_cast<std::size_t>(f)] += Raw.m_Spot * (float(f) / (Fps * Hip)); return F; };
-            if (bSpot && bPlant) { bPlant = false; LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': PlantFeet skipped (it is made on the spot: its feet slide back under it)", Raw.m_Anim.m_Name)); }
+            // (its feet made to go back with the ground, each for as long as it is down: drawn by hand they do not, and no foot lock holds a third of a metre. Always: how fast the ground goes was read off these feet, so it is for us to
+            // make the two agree. Measured and planted as it is played)
+            if (bSpot)
+            {
+                bPlant = false; auto Legs = Rig; xanimation::SetKneeBends(SV, Legs, Rest); std::vector<int> Point; std::vector<std::vector<xanimation::contact_interval>> Stands;
+                for (const auto& Lg : Rig.m_Legs) { Point.push_back(Lg.m_bToes ? Lg.m_Ball : Lg.m_Foot); Stands.push_back(xanimation::FindStance(Feet(Point.back()), Raw.m_Spot * (-1.0f / Hip), Fps)); }
+                bool bLoop = true; for (const int b : Point) { const auto F = Feet(b); bLoop = bLoop && (F.front() - F.back()).Length() < 0.05f; }
+                auto Planted = Frames; const auto Done = xanimation::PlantOnTheSpot(SV, Legs, Planted, Point, Stands, Raw.m_Spot, Fps, bLoop); const float Of = 100 / Hip;
+                if (Done.m_nStands && Done.m_MaxMiss > 0.08f * Hip) LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': its feet left as they are - held still, a leg would miss its foot by {:.1f} % of the hips' height", Raw.m_Anim.m_Name, Done.m_MaxMiss * Of));
+                else if (Done.m_nStands)
+                {
+                    // (with the keys it was planted on, 60 a second or more: a foot that lands between two of a file's 24 keys slides on for 2 to 6 cm)
+                    bChanged = true; Raw.m_Anim.m_FPS = static_cast<int>(std::lround(Fps)); Frames = std::move(Planted);
+                    LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': its feet planted, {} stands - the worst slid {:.1f} % of the hips' height over the ground in one, now {:.1f}; a leg misses by {:.1f} at most; {} keys a second", Raw.m_Anim.m_Name, Done.m_nStands, Done.m_Before * Of, Done.m_After * Of, Done.m_MaxMiss * Of, Raw.m_Anim.m_FPS));
+                }
+            }
             // ROOT AGAINST FEET (2026-12-21): a travelling clip's planted feet move backward under the body at the body's speed; where the root
             // travels faster or slower than its feet the clip skates whatever the engine does (UAL1 Sprint_Loop: root 8.25 m/s, feet ~5.6)
             const auto Hp = Over(Feet(Rig.m_Hips));
