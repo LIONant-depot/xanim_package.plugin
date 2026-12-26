@@ -24,6 +24,18 @@ loader into the host.
 
 A clip that is marked for delete, or whose name changed since the last compile, has no compiled clip to play.
 
+## A character of another size: Pace
+
+What is small steps quicker. A model scaled to 0.4 of its size, with its clips as they were, walks like a slow giant. **Pace** in the Description plays every clip of the package that much faster, before anything is worked out from it: the speeds of its walk and run,
+its loops, how it turns. One over the root of the scale keeps the movement natural: 1.4 for half the size, 1.6 for 0.4, 0.7 for twice the size. 1 is as the clips were made.
+
+Set it before you put marks on a clip's timeline: a mark stays at its second, not at its picture.
+
+## Loops that do not close
+
+A clip marked **Loop** is made to loop. Where that would change the movement too much, the compiler leaves the clip as it is, and says so in its loop report. A leg that snaps from the last picture to the first is still repaired there: the joints that snap are laid
+anew over the seam, and the feet stay where they were everywhere else. The report says how many joints, and by how much ("SMOOTHED ACROSS").
+
 ## The Map
 
 Every clip is drawn as a small figure where its own motion puts it: forward is up, a ring is one of the speeds the set goes at (a walk, a run, or a

@@ -119,6 +119,11 @@ namespace xanim_package_compiler
                 for (auto& Anim : AnimList)
                     m_RawClips.push_back(raw_clip{ .m_Anim = std::move(Anim), .m_SourceFile = Source.key() });
             }
+            // (Pace: the same frames, closer together. Whole frames a second, as everywhere)
+            if (const float Pace = m_Descriptor.m_Pace; Pace > 0 && std::fabs(Pace - 1) > 1e-3f)
+                for (auto& Raw : m_RawClips)
+                    if (std::none_of(m_Descriptor.m_ImportSources.begin(), m_Descriptor.m_ImportSources.end(), [&](const auto& Src) { return Src.bNew() && Src.key() == Raw.m_SourceFile; }))
+                        Raw.m_Anim.m_FPS = std::max(1, static_cast<int>(std::lround(double(Raw.m_Anim.m_FPS) * Pace)));
             return {};
         }
 
@@ -976,15 +981,23 @@ namespace xanim_package_compiler
                         BestRatio = Rank; iBest = c; BestKeys.swap(Best.m_Keys); BestRM.swap(Best.m_RM); BestRT.swap(Best.m_RT); BestEdit = Best.m_E; BestGate = Best.m_G; BestMarginal = Best.m_bMarginal; BestWin = Best.m_Win;
                         if (c == 0 && !Best.m_bMarginal) break;                  // (the artist's range passes: it is kept)
                     }
-                    if (iBest < 0) Row("REFUSED", Why.empty() ? std::string("no full support-to-support cycle") : Why);
+                    // REFUSED, but it snaps at its seam and can be smoothed across it (xanimation::SmoothSeam): the whole range with its last frame dropped, when no foot then goes rougher over the seam than it does elsewhere in the clip
+                    xanimation::seam_smooth Sm; std::vector<xmath::transform3> Smooth;
+                    if (iBest < 0) { Smooth.assign(Keys.begin(), Keys.end()); Sm = xanimation::SmoothSeam(SV, Rig, Smooth, nSkelBones, FinalFPS); if (Sm.m_nBones && (Now.m_PosError < 0.006f * Now.m_H || Sm.m_Worst <= 1.2f * Sm.m_Else)) { std::copy(Smooth.begin(), Smooth.end(), Keys.begin()); Bake = 3; } else Sm = {}; }
+                    if (Sm.m_nBones)
+                    {
+                        const std::string What = std::format("{} joint(s) turned over the seam, at most {:.0f} deg ({}); the foot that gains most changes its step there by {:.0f} mm a frame, before {:.0f}; the worst of all {:.0f}, elsewhere in the clip {:.0f}", Sm.m_nBones, Sm.m_Deg, ResolvedBones[static_cast<std::size_t>(Sm.m_Bone)].m_Name, Sm.m_After * 1000.0f, Sm.m_Before * 1000.0f, Sm.m_Worst * 1000.0f, Sm.m_Else * 1000.0f);
+                        Row("SMOOTHED ACROSS", What + "; not closed otherwise:" + Why); LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': Loop: SMOOTHED ACROSS its seam: {}", CompiledName, What));
+                    }
+                    else if (iBest < 0) Row("REFUSED", Why.empty() ? std::string("no full support-to-support cycle") : Why);
                     // REFUSED, but its last frame IS its first (the seam's pose within the ALREADY VALID tolerance: an exported closed loop, the
                     // repair refused for the velocity at the seam): the last frame is still the next pass's first and is dropped. Kept, the pose
                     // stood still for a frame at every wrap (the duplicate played, then its twin at 0): the walk's pop at each pass in Lesson 5
                     // (UAL Walk_Loop, seam 0.0 mm, 2026-12-19)
                     if (iBest < 0 && Now.m_PosError < 0.006f * Now.m_H) Bake = 3;
-                    if (iBest < 0)
+                    if (iBest < 0 && !Sm.m_nBones)
                         LogMessage(xresource_pipeline::msg_type::WARNING, std::format("Clip '{}': Loop: REFUSED - seam {:.1f} mm / {:.0f} deg-per-s as cut, and no candidate passes:{} - it compiles as it is{}", CompiledName, Now.m_PosError * 1000.0f, Now.m_AngVelError, Why.empty() ? std::string(" no full support-to-support cycle (a stationary hold, or a foot that never lifts and replants)") : " " + Why, Now.m_PosError < 0.006f * Now.m_H ? " (its last frame, its first again, dropped)" : " (its last frame kept: it is not its first)"));
-                    else
+                    else if (iBest >= 0)
                     {
                         Bake = 2;
                         const auto& Cd = Cands[static_cast<std::size_t>(iBest)];

@@ -701,6 +701,7 @@ namespace xanim_package_desc
             return {};
         }
 
+        float                           m_Pace                  = 1;    // how fast its files' animations are played
         std::vector<import_source>     m_ImportSources         = {};   // the "official list" of source files - each owns its own clips now (see import_source)
         xrsc::skeleton                  m_SkeletonRef           = {};   // required - Validate() errors if empty
         kimodo_settings                 m_Kimodo                = {};   // editor only: where generated clips go and how they are retargeted
@@ -714,6 +715,7 @@ namespace xanim_package_desc
         ( "AnimPackage", descriptor
         , obj_member<"SkeletonRef",             &descriptor::m_SkeletonRef >          // first: the skeleton every source ends up on
         , obj_member<"ImportSources",           &descriptor::m_ImportSources >
+        , obj_member<"Pace",                    &descriptor::m_Pace, member_ui<float>::drag_bar<0.01f, 0.25f, 4.0f>, member_help<"How fast the animations are: 1 as in their files. The smaller an animal, the quicker its steps: one whose skeleton is scaled to 0.4 of the size it was made in needs 1.6 (one divided by the root of 0.4). New animations made here are not changed. Marks on the timeline keep their second, so set this first"> >
         , obj_member<"Kimodo",                  &descriptor::m_Kimodo >
         , obj_member<"PreviewProps",            &descriptor::m_PreviewProps, member_help<"Editor only (not in the build): simple props the preview draws (a ball at the foot, a prop in a hand)"> >
         , obj_member<"Interactions",            &descriptor::m_Interactions, member_help<"Smart Primitives: an interaction on a preview prop (its clip, arrival) and the entries that passed the gate"> >
