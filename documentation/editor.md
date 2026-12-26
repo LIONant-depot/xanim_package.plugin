@@ -36,6 +36,9 @@ Set it before you put marks on a clip's timeline: a mark stays at its second, no
 A clip marked **Loop** is made to loop. Where that would change the movement too much, the compiler leaves the clip as it is, and says so in its loop report. A leg that snaps from the last picture to the first is still repaired there: the joints that snap are laid
 anew over the seam, and the feet stay where they were everywhere else. The report says how many joints, and by how much ("SMOOTHED ACROSS").
 
+A short single movement, a throw for one, has no smooth way back to its start. When it is played as a loop, it is closed as gently as it can be, as long as that is at most half as rough as its own snap. The report then says
+"ROUGH", with the three numbers: the repair, the clip's own movement, and the snap it had. Such a clip is better played once, or drawn with a way back.
+
 ## The Map
 
 Every clip is drawn as a small figure where its own motion puts it: forward is up, a ring is one of the speeds the set goes at (a walk, a run, or a

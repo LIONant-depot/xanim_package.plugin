@@ -880,6 +880,7 @@ namespace xanim_package_compiler
                     for (const auto& c : Found) if (c.m_First != 0 || c.m_End != OutFrames - 1) Cands.push_back(c);
                     std::string Why; int iBest = -1; float BestRatio = 1e30f;
                     std::vector<xmath::transform3> BestKeys; std::vector<xmath::fvec3> BestRM; std::vector<float> BestRT; xanimation::loop_edit BestEdit; xanimation::loop_gate BestGate; bool BestMarginal = false; float BestWin = 0;
+                    std::vector<xmath::transform3> RoughKeys; std::vector<xmath::fvec3> RoughRM; std::vector<float> RoughRT; xanimation::loop_edit RoughEdit; xanimation::loop_gate RoughGate; float RoughWin = 0; bool bRough = false;
                     for (int c = 0; c < static_cast<int>(Cands.size()); ++c)
                     {
                         const auto& Cd = Cands[static_cast<std::size_t>(c)];
@@ -943,7 +944,7 @@ namespace xanim_package_compiler
                                 Play.insert(Play.end(), A.m_Keys.begin(), A.m_Keys.begin() + std::ptrdiff_t(nSkelBones));          // (as played: N-1 -> the next pass's 0)
                                 const auto M = xanimation::MeasureLoopSeam(SV, Rig, RestP, Play, nSkelBones, FinalFPS, Sp3(A.m_RM), Sp1(A.m_RT));
                                 A.m_SeamPos = M.m_PosError; A.m_SeamVel = M.m_VelError; A.m_SeamAng = M.m_AngVelError;
-                                if (M.m_PosError > 1e-4f * Now.m_H || M.m_VelError > M.m_VelInside || M.m_AngVelError > M.m_AngVelInside) /* (the wrap's step change no larger than one frame of the clip's own, p95) */ A.m_G.m_bPass = false, A.m_G.m_pWhy = "the seam is not closed (measured on the result)";
+                                if (M.m_PosError > 1e-4f * Now.m_H || M.m_VelError > M.m_VelInside || M.m_AngVelError > M.m_AngVelInside) /* (the wrap's step change no larger than one frame of the clip's own, p95) */ A.m_G.m_bPass = A.m_G.m_bGentler = false, A.m_G.m_pWhy = "the seam is not closed (measured on the result)";
                             }
                             A.m_bOk = (!A.m_E.m_bOver || Marginal(A.m_E)) && !A.m_bPelvis && !A.m_bReach && !A.m_bRoot && A.m_G.m_bPass;
                             A.m_Ratio = A.m_E.m_Deg / std::max(A.m_E.m_Budget, 1e-3f);
@@ -956,7 +957,7 @@ namespace xanim_package_compiler
                                 : (A.m_E.m_bOver && !Marginal(A.m_E)) ? "an " + Edit + " past it" : A.m_bReach ? std::format("a planted foot cannot reach its anchor ({:.1f} mm short)", Lk.m_Miss * 1000.0f)
                                 : A.m_bRoot ? std::format("closing the root's path moves it {:.1f} cm / {:.1f} deg, past 1 % of the height / 2 deg", RootMove * 100.0f, RootTurn * 57.29578f)
                                 : A.m_bPelvis ? std::format("the pelvis moved {:.1f} cm, past {:.1f} % of the height ({:.1f})", A.m_E.m_HipsPos * 100.0f, s_Pelvis * 100.0f, Now.m_H)
-                                : std::string(A.m_G.m_pWhy) + std::format(" (toe drift {:.1f} mm, slide +{:.1f} mm, peak skate {:.3f} -> {:.3f}, step change {:.2f} / own p99 {:.2f})", A.m_G.m_ToeDrift * 1000.0f, A.m_G.m_Slide * 1000.0f, A.m_G.m_SkateBefore, A.m_G.m_SkateAfter, A.m_G.m_Acc, A.m_G.m_AccP99))
+                                : std::string(A.m_G.m_pWhy) + std::format(" (toe drift {:.1f} mm, slide +{:.1f} mm, peak skate {:.3f} -> {:.3f}, step change {:.2f} / own p99 {:.2f} / as it is {:.2f})", A.m_G.m_ToeDrift * 1000.0f, A.m_G.m_Slide * 1000.0f, A.m_G.m_SkateBefore, A.m_G.m_SkateAfter, A.m_G.m_Acc, A.m_G.m_AccP99, A.m_G.m_AccAsIs))
                                 + std::format(" [as played: seam {:.2f} mm, {:.3f} units/s, {:.1f} deg/s] [lock pull {:.1f} mm]", A.m_SeamPos * 1000.0f, A.m_SeamVel, A.m_SeamAng, Lk.m_Pull * 1000.0f) + Coupled;
                             return A;
                         };
@@ -968,6 +969,8 @@ namespace xanim_package_compiler
                         {
                             auto A = Try(Win);
                             Tried += (Tried.empty() ? "" : " | ") + A.m_Why;
+                            // (the last resort, of the whole range alone: refused by the step rule and nothing else, and far gentler than the clip's own snap. The gentlest of the windows)
+                            if (c == 0 && !A.m_bOk && !A.m_E.m_bOver && !A.m_bPelvis && !A.m_bReach && !A.m_bRoot && A.m_G.m_bGentler && (RoughWin <= 0 || A.m_G.m_Acc < RoughGate.m_Acc)) { RoughKeys = A.m_Keys; RoughRM = A.m_RM; RoughRT = A.m_RT; RoughEdit = A.m_E; RoughGate = A.m_G; RoughWin = Win; }
                             if (!bHave || (A.m_bOk && !Best.m_bOk) || (A.m_bOk == Best.m_bOk && A.m_Ratio < Best.m_Ratio)) { Best = std::move(A); bHave = true; }
                         }
                         Why += std::format("{} {} {}..{} ({:.2f} s): {}", Why.empty() ? "" : ";", c == 0 ? "the whole range" : "cut", Cd.m_First, Cd.m_End, float(n) / FinalFPS, Tried);
@@ -984,6 +987,8 @@ namespace xanim_package_compiler
                     // REFUSED, but it snaps at its seam and can be smoothed across it (xanimation::SmoothSeam): the whole range with its last frame dropped, when no foot then goes rougher over the seam than it does elsewhere in the clip
                     xanimation::seam_smooth Sm; std::vector<xmath::transform3> Smooth;
                     if (iBest < 0) { Smooth.assign(Keys.begin(), Keys.end()); Sm = xanimation::SmoothSeam(SV, Rig, Smooth, nSkelBones, FinalFPS); if (Sm.m_nBones && (Now.m_PosError < 0.006f * Now.m_H || Sm.m_Worst <= 1.2f * Sm.m_Else)) { std::copy(Smooth.begin(), Smooth.end(), Keys.begin()); Bake = 3; } else Sm = {}; }
+                    // nothing passed and nothing could be smoothed: the repair that is far gentler than the snap (it stands in the report as what it is)
+                    if (iBest < 0 && !Sm.m_nBones && RoughWin > 0) { iBest = 0; bRough = true; BestKeys.swap(RoughKeys); BestRM.swap(RoughRM); BestRT.swap(RoughRT); BestEdit = RoughEdit; BestGate = RoughGate; BestMarginal = false; BestWin = RoughWin; }
                     if (Sm.m_nBones)
                     {
                         const std::string What = std::format("{} joint(s) turned over the seam, at most {:.0f} deg ({}); the foot that gains most changes its step there by {:.0f} mm a frame, before {:.0f}; the worst of all {:.0f}, elsewhere in the clip {:.0f}", Sm.m_nBones, Sm.m_Deg, ResolvedBones[static_cast<std::size_t>(Sm.m_Bone)].m_Name, Sm.m_After * 1000.0f, Sm.m_Before * 1000.0f, Sm.m_Worst * 1000.0f, Sm.m_Else * 1000.0f);
@@ -1008,12 +1013,12 @@ namespace xanim_package_compiler
                         if (bRT) { m_RootTurn.resize(RB + static_cast<std::size_t>(n + 1)); std::copy(BestRT.begin(), BestRT.end(), m_RootTurn.begin() + static_cast<std::ptrdiff_t>(RB)); }
                         Out.m_LoopDisplacement = bRM ? BestRM.back() : xmath::fvec3::fromZero(); Out.m_LoopTurn = BestRT.back();
                         First = Cd.m_First;
-                        Row(BestMarginal ? (bIdle ? "REPAIRED (MARGINAL, in place)" : "REPAIRED (MARGINAL)") : bIdle ? "REPAIRED (in place)" : "REPAIRED", std::format("source frames {}..{} of {} -> {} frames, T {:.3f} s; D {:.3f} units, {:.1f} deg; seam after {:.1f} mm; edit {:.1f} deg at {} (budget {:.1f}); toe drift {:.1f} mm; slide +{:.1f} mm; peak skate {:.3f} -> {:.3f}"
+                        Row(bRough ? "REPAIRED (ROUGH)" : BestMarginal ? (bIdle ? "REPAIRED (MARGINAL, in place)" : "REPAIRED (MARGINAL)") : bIdle ? "REPAIRED (in place)" : "REPAIRED", (bRough ? std::format("step change {:.2f}, its own p99 {:.2f}, as it is {:.2f}; ", BestGate.m_Acc, BestGate.m_AccP99, BestGate.m_AccAsIs) : std::string()) + std::format("source frames {}..{} of {} -> {} frames, T {:.3f} s; D {:.3f} units, {:.1f} deg; seam after {:.1f} mm; edit {:.1f} deg at {} (budget {:.1f}); toe drift {:.1f} mm; slide +{:.1f} mm; peak skate {:.3f} -> {:.3f}"
                             , OldStart + Cd.m_First, OldStart + Cd.m_End, OldFrames, n, float(n) / FinalFPS, std::sqrt(BestRM.back().m_X * BestRM.back().m_X + BestRM.back().m_Z * BestRM.back().m_Z), BestRT.back() * 57.29578f
                             , xanimation::MeasureLoopSeam(SV, Rig, RestP, BestKeys, nSkelBones, FinalFPS, bRM || bRT ? std::span<const xmath::fvec3>(BestRM) : std::span<const xmath::fvec3>{}, bRM || bRT ? std::span<const float>(BestRT) : std::span<const float>{}).m_PosError * 1000.0f
                             , BestEdit.m_Deg, BestEdit.m_Bone >= 0 ? ResolvedBones[static_cast<std::size_t>(BestEdit.m_Bone)].m_Name : std::string("-"), BestEdit.m_Budget, BestGate.m_ToeDrift * 1000.0f, BestGate.m_Slide * 1000.0f, BestGate.m_SkateBefore, BestGate.m_SkateAfter));
                         StartFrame = OldStart + Cd.m_First; OutFrames = n + 1; Out.m_nFrames = OutFrames;
-                        LogMessage(BestMarginal ? xresource_pipeline::msg_type::WARNING : xresource_pipeline::msg_type::INFO, std::format("Clip '{}': Loop: REPAIRED{}{} - seam {:.1f} mm / {:.0f} deg-per-s as cut; the cycle: frames {}..{} of the clip's {} (now {} frames, T {:.2f} s), D: travel {:.3f}, turn {:.1f} deg; "
+                        LogMessage(BestMarginal || bRough ? xresource_pipeline::msg_type::WARNING : xresource_pipeline::msg_type::INFO, std::format("Clip '{}': Loop: REPAIRED{}{} - seam {:.1f} mm / {:.0f} deg-per-s as cut; the cycle: frames {}..{} of the clip's {} (now {} frames, T {:.2f} s), D: travel {:.3f}, turn {:.1f} deg; "
                             "left to close {:.1f} mm / {:.0f} deg-per-s; {}; toe drift {:.1f} mm, skate {:.3f} -> {:.3f}; candidates: {}"
                             , CompiledName, BestMarginal ? std::format(" (MARGINAL: '{}' {:.1f} deg past its {:.1f} - an artist should look)", BestEdit.m_Bone >= 0 ? ResolvedBones[static_cast<std::size_t>(BestEdit.m_Bone)].m_Name : std::string("-"), BestEdit.m_Deg, BestEdit.m_Budget) : std::string(), bIdle ? " (in place, D = I)" : "", Now.m_PosError * 1000.0f, Now.m_AngVelError, OldStart + Cd.m_First, OldStart + Cd.m_End, OldFrames, n, float(n) / FinalFPS
                             , std::sqrt(Out.m_LoopDisplacement.m_X * Out.m_LoopDisplacement.m_X + Out.m_LoopDisplacement.m_Z * Out.m_LoopDisplacement.m_Z), Out.m_LoopTurn * 57.29578f
