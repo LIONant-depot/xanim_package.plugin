@@ -1623,6 +1623,12 @@ namespace xanim_package_compiler
         {
             std::unordered_map<std::wstring, std::unordered_map<std::string, const xanim_package_desc::clip*>> Overrides;
             CollectOverrides(Overrides);
+            for (const auto& [File, Of] : Overrides)      // (a clip's settings under a name the file does not have reach nothing: it is built without its loop and its root motion, and only a character that marches on the spot told of it)
+            {
+                std::string Has; for (const auto& Raw : m_RawClips) if (Raw.m_SourceFile == File) Has += std::format("{}'{}'", Has.empty() ? "" : ", ", Raw.m_Anim.m_Name);
+                if (!Has.empty()) for (const auto& [Name, pC] : Of) if (std::ranges::none_of(m_RawClips, [&](const raw_clip& R) { return R.m_SourceFile == File && R.m_Anim.m_Name == Name; }))
+                    LogMessage(xresource_pipeline::msg_type::WARNING, std::format("The settings of clip '{}' (loop, root motion, ...) reach no clip: its file has {}", Name, Has.size() > 400 ? Has.substr(0, 400) + " ..." : Has));
+            }
 
             auto& Manifest      = m_Descriptor.m_ResolvedSkeletonBones;
             auto& ResolvedBones = Manifest.m_Bones;
