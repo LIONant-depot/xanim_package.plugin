@@ -4450,6 +4450,11 @@ namespace xanim_package_editor
             bool                                m_bAutoPins = true;     // the feet in contact at the playhead pinned too
             bool                                m_bSolid = true;        // the body solid while posing: no part in the floor or in another part (solid_pose)
             xanimation::solid_pose_report       m_SolidRep;             // the last solid solve's
+            bool                                m_bWarmSolve = false;   // PoseSolve's solid solve starts from the last one's keep-outs (set by a drag's frames)
+            xmath::fvec3                        m_LastTarget{ 1e30f, 0, 0 };    // the target the drag's last solve had (no solve again while it stays)
+            bool                                m_bNewDrag = true;      // the next drag frame is a new drag's first (cold, its times counted afresh)
+            int                                 m_DragSolves = 0;       // this drag's solves, their time (ms) and the slowest
+            double                              m_DragMs = 0, m_DragMaxMs = 0, m_LastSolveMs = 0;
             xanimation::solid_pose              m_Solid;
             // grab anywhere: a press on a part of the body (not a handle) becomes a drag of that point once the mouse moves; a click selects the bone
             int                                 m_Press = -1;           // the part pressed (into m_Rig.m_Parts), until the mouse moves or is released
@@ -4886,6 +4891,7 @@ namespace xanim_package_editor
                 const xanimation::solid_plane Ground{ xmath::fvec3(0, Floor, 0), xmath::fvec3(0, 1, 0) };
                 m_PT.m_Solid.Setup(R.m_Par, PoseLimitsOn() ? std::span<const xanimation::joint_limit>(R.m_Lim) : std::span<const xanimation::joint_limit>{}, {}, R.m_Limbs, R.m_Parts);
                 xanimation::solid_pose_settings SS; SS.m_Margin = 1e30f; for (const auto& P : R.m_Parts) SS.m_Margin = std::min(SS.m_Margin, 0.1f * P.m_Radius);     // (a few mm on a person, in its own units)
+                SS.m_bWarm = m_PT.m_bWarmSolve;     // (a drag's frames: each starts from the last one's keep-outs)
                 m_PT.m_Solid.Solve(Base, pSeed ? *pSeed : xanimation::pose{}, W, Tasks, Rep, Out, { &Ground, 1 }, SS, &m_PT.m_SolidRep, Set);
             }
             else if (pSeed) S.SolveSeeded(Base, *pSeed, W, Tasks, Rep, Out, Set); else S.Solve(Base, W, Tasks, Rep, Out, Set);
@@ -5517,19 +5523,32 @@ namespace xanim_package_editor
             if (m_PT.m_TipScreen.x >= 0) { const float d = (m_PT.m_TipScreen.x - Mouse.x) * (m_PT.m_TipScreen.x - Mouse.x) + (m_PT.m_TipScreen.y - Mouse.y) * (m_PT.m_TipScreen.y - Mouse.y); if (d < Best) { m_PT.m_Hover = m_PT.m_FKBone; m_PT.m_bHoverTip = true; } }
             if (m_PT.m_Drag >= 0)
             {
-                if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { m_PT.m_Drag = -1; m_PT.m_bPreview = false; m_PT.m_Note = "cancelled"; }
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape)) { m_PT.m_Drag = -1; m_PT.m_bPreview = false; m_PT.m_Note = "cancelled"; m_PT.m_bNewDrag = true; }
                 else
                 {
                     const auto Eye = m_Viewport.m_Scene.m_View.getPosition();
                     const auto Ray = m_Viewport.m_Scene.m_View.RayFromScreen(Mouse.x, Mouse.y);
                     const float Den = Ray.Dot(m_PT.m_Normal);
                     if (std::abs(Den) > 1e-6f) m_PT.m_Target = Eye + Ray * ((m_PT.m_Plane - Eye).Dot(m_PT.m_Normal) / Den);
-                    std::string Note;
-                    PoseSolve(m_PT.m_Base, m_PT.m_Drag, m_PT.m_Target - m_PT.m_Offset, m_PT.m_bFK, m_PT.m_DragPins, m_PT.m_Preview, Note, nullptr, &m_PT.m_Preview, m_PT.m_bGrabPoint ? &m_PT.m_GrabAttachB : nullptr);
-                    m_PT.m_Note = Note; m_PT.m_bPreview = true; m_PT.m_PreviewTime = m_PT.m_Time;
+                    // a solve only when the target moved (a still mouse drew the same pose again); warm: each frame from the last one's keep-outs
+                    if (m_PT.m_bNewDrag || !m_PT.m_bPreview || (m_PT.m_Target - m_PT.m_LastTarget).LengthSq() > 0)
+                    {
+                        std::string Note;
+                        const auto t0 = std::chrono::steady_clock::now();
+                        const bool bFirst = m_PT.m_bNewDrag; m_PT.m_bNewDrag = false;
+                        m_PT.m_bWarmSolve = !bFirst;      // (the first frame of a drag is cold: there is no last frame)
+                        PoseSolve(m_PT.m_Base, m_PT.m_Drag, m_PT.m_Target - m_PT.m_Offset, m_PT.m_bFK, m_PT.m_DragPins, m_PT.m_Preview, Note, nullptr, &m_PT.m_Preview, m_PT.m_bGrabPoint ? &m_PT.m_GrabAttachB : nullptr);
+                        m_PT.m_bWarmSolve = false;
+                        const double Ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                        if (bFirst) { m_PT.m_DragSolves = 0; m_PT.m_DragMs = m_PT.m_DragMaxMs = 0; }
+                        ++m_PT.m_DragSolves; m_PT.m_DragMs += Ms; m_PT.m_DragMaxMs = std::max(m_PT.m_DragMaxMs, Ms); m_PT.m_LastSolveMs = Ms;
+                        m_PT.m_LastTarget = m_PT.m_Target;
+                        m_PT.m_Note = Note;
+                    }
+                    m_PT.m_bPreview = true; m_PT.m_PreviewTime = m_PT.m_Time;
                     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
                     {   // released: the keys, one undo step
-                        const int Eff = m_PT.m_Drag; m_PT.m_Drag = -1;
+                        const int Eff = m_PT.m_Drag; m_PT.m_Drag = -1; m_PT.m_bNewDrag = true;
                         const auto P = m_PT.m_Preview; m_PT.m_bPreview = false;
                         if ((m_PT.m_Target - m_PT.m_Start).Length() > 1e-5f)
                         {
@@ -6106,7 +6125,8 @@ namespace xanim_package_editor
                 std::string Pn; for (int b : PoseEffectivePins(m_TimeSeconds)) { if (!Pn.empty()) Pn += ' '; Pn += R.m_Names[b]; }
                 T += "pins: " + (Pn.empty() ? std::string("none") : Pn) + "\n";
                 const auto& SR = m_PT.m_SolidRep;
-                T += std::format("solid, the last solve: {} rounds, {} keep-outs, {} touching, deepest in {:.2f} (plain {:.2f}, model units)\n", SR.m_Rounds, SR.m_KeepOuts, SR.m_Touching, SR.m_DeepestIn, SR.m_DeepestWas);
+                T += std::format("solid, the last solve: {} rounds, {} keep-outs, {} touching, deepest in {:.2f} (plain {}, model units)\n", SR.m_Rounds, SR.m_KeepOuts, SR.m_Touching, SR.m_DeepestIn, SR.m_DeepestWas < 0 ? std::string("not known: a drag's frame") : std::format("{:.2f}", SR.m_DeepestWas));
+                if (m_PT.m_DragSolves > 0) T += std::format("the last drag: {} solves, {:.2f} ms each on average, the slowest {:.2f} ms, the last {:.2f} ms\n", m_PT.m_DragSolves, m_PT.m_DragMs / m_PT.m_DragSolves, m_PT.m_DragMaxMs, m_PT.m_LastSolveMs);
             }
             if (m_PT.m_FKBone >= 0) T += std::format("FK bone: {}; tip screen {:.0f} {:.0f}\n", R.m_Names[m_PT.m_FKBone], m_PT.m_TipScreen.x, m_PT.m_TipScreen.y);
             T += std::format("drag: {}; last: {}; candidates {} (showing {})", m_PT.m_Drag >= 0 ? R.Name(m_PT.m_Drag) : "none", m_PT.m_Note.empty() ? "(none)" : m_PT.m_Note, m_Suggest.m_Candidates.size(), m_PT.m_Cand);
