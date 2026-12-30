@@ -25,6 +25,9 @@
 #include "source/Tools/xgpu_imgui_timeline.h"
 #include "plugins/xretarget.plugin/source/xretarget_descriptor.h"
 #include "plugins/xretarget.plugin/source/xretarget_mapping.h"
+#include "plugins/xragdoll.plugin/source/xragdoll_xgpu_rsc_loader.h"        // (the posing tool's solid body: the character's own ragdoll, its shapes fitted to the skin; the loader is compiled where the Ragdoll editor is)
+#include "plugins/xragdoll.plugin/source/xragdoll_body_graph.h"
+#include "dependencies/xAnimation/source/ik/xanimation_solid_bodies.h"
 #include "dependencies/xAnimation/source/xanimation.h"
 #include "dependencies/xAnimation/source/adapters/xanimation_resources.h"     // (KUX2: MakeSkeleton, SampleClip - the runtime's own sampling)
 #include "dependencies/xAnimation/source/blend/xanimation_overlay.h"          // (KUX2: the runtime overlay slot's mix)
@@ -472,6 +475,7 @@ namespace xanim_package_editor
         bool                                            m_bFollow = true;       // the camera's target moves with the character (a walk stays in view)
         bool                                            m_bFollowHas = false; xmath::fvec3 m_FollowLast;
         xrsc::geom_skin                                 m_SkinRef;              // (our reference to the PreviewSkin: released on close or when it changes)
+        xrsc::ragdoll                                   m_PoseRagdollRef;       // (the ragdoll fitted to the PreviewSkin, whose shapes are the posing tool's solid body: released on close)
         xrsc::skeleton                                  m_SkinSkelRef;          // (the skin's own skeleton: its bones follow ours by name)
         std::vector<xmath::fmat4>                       m_SkinWorlds;
         xgpu::device*                                   m_pDevice = nullptr;
@@ -587,6 +591,7 @@ namespace xanim_package_editor
             xresource::g_Mgr.ReleaseRef(m_K.m_SkeletonRef);
             xresource::g_Mgr.ReleaseRef(m_SkinRef);
             xresource::g_Mgr.ReleaseRef(m_SkinSkelRef);
+            xresource::g_Mgr.ReleaseRef(m_PoseRagdollRef);
             m_SkinUnder.Release();
             m_Viewport.Release();
         }
@@ -4426,6 +4431,7 @@ namespace xanim_package_editor
             std::vector<xmath::fvec3>               m_AttachB;      // the same in the bone's own units (body_ik's ik_task::m_Attach: scaled like the bone)
             std::vector<xanimation::solid_part>     m_Parts;        // the solid body while posing: a capsule per part of a person (trunk, head, limbs, hands, feet), else made from the bones (PartsFromBones); empty: not solid
             bool                                    m_bBoneParts = false;   // the parts were made from the bones (not a person's)
+            bool                                    m_bRagdollParts = false;    // the parts are the character's own ragdoll's shapes (fitted to its skin)
             std::vector<xmath::fvec3>               m_ScaleW;       // each bone's model-space scale at rest (a grabbed point's model units into the bone's own)
             int count() const noexcept { return int(m_Par.size()); }
             int Find(std::string_view N) const noexcept
@@ -4496,6 +4502,46 @@ namespace xanim_package_editor
             xanimation::pose                    m_GizmoBase; double m_GizmoTime = 0;
         } m_PT;
 
+        // The compiled ragdoll fitted to the PreviewSkin (the project's Ragdoll descriptors name their skin), else none
+        // The compiled ragdoll fitted to the character (the project's Ragdoll descriptors name their skin: the PreviewSkin's, else one whose skin is
+        // bound to this package's skeleton; two of them: the first by name, the same one every time), else none
+        const xragdoll::ragdoll* RagdollForPose(const auto* pDesc) noexcept
+        {
+            if (!pDesc) return nullptr;
+            if (m_PoseRagdollRef.empty())
+            {
+                const std::uint64_t Preview = pDesc->m_PreviewSkin.m_Instance.m_Value, Bones = m_SkeletonRef.m_Instance.m_Value;
+                if (!Preview && !Bones) return nullptr;
+                std::vector<std::pair<std::filesystem::path, std::uint64_t>> All; std::error_code Ec;      // (each ragdoll and its skin)
+                for (auto It = std::filesystem::recursive_directory_iterator(ProjectPath() / L"Descriptors" / L"Ragdoll", Ec); !Ec && It != std::filesystem::recursive_directory_iterator(); It.increment(Ec))
+                {
+                    if (It->path().filename() != L"Descriptor.txt") continue;
+                    std::ifstream In(It->path()); std::string L;
+                    while (std::getline(In, L)) if (L.find("\"Ragdoll/Skin\"") != std::string::npos)
+                    {   // ;full_guid #<instance> #<type>
+                        const auto p = L.find("full_guid #"); std::uint64_t Skin = 0; if (p != std::string::npos) { const char* q = L.data() + p + 11; (void)std::from_chars(q, L.data() + L.size(), Skin, 16); }
+                        if (Skin) All.push_back({ It->path().parent_path(), Skin }); break;
+                    }
+                }
+                std::sort(All.begin(), All.end());
+                std::uint64_t Skin = 0; for (const auto& [P, S] : All) if (Preview && S == Preview) { Skin = S; break; }
+                if (!Skin && Bones) for (const auto& [P, S] : All)
+                {
+                    xrsc::geom_skin R; R.m_Instance.m_Value = S; bool bOurs = false;
+                    if (auto* pG = xresource::g_Mgr.getResource(R)) bOurs = pG->getSkeletonRef().m_Instance.m_Value == Bones;
+                    xresource::g_Mgr.ReleaseRef(R); if (bOurs) { Skin = S; break; }
+                }
+                if (!Skin) return nullptr;
+                for (const auto& [P, S] : All) if (S == Skin)
+                {
+                    std::uint64_t Id = 0; const auto N = P.stem().string(); (void)std::from_chars(N.data(), N.data() + N.size(), Id, 16);
+                    if (Id) { m_PoseRagdollRef.m_Instance.m_Value = Id; break; }
+                }
+                if (m_PoseRagdollRef.empty()) return nullptr;
+            }
+            return xresource::g_Mgr.getResource(m_PoseRagdollRef);
+        }
+
         bool PoseRig(std::string& Err) noexcept
         {
             auto* pDesc = Desc();
@@ -4554,12 +4600,27 @@ namespace xanim_package_editor
                 // proportions; the ragdoll's shapes fitted to the skin come next). A body without two legs, hips and a head stays as it was
                 R.m_ScaleW = Sc;
                 const auto ToLocal = [&](int b, const xmath::fvec3& P) { const auto A = Rw[b].ConjugateCopy() * (P - Pw[b]); return xmath::fvec3(A.m_X / std::max(1e-9f, Sc[b].m_X), A.m_Y / std::max(1e-9f, Sc[b].m_Y), A.m_Z / std::max(1e-9f, Sc[b].m_Z)); };
+                // the character's own ragdoll first (the one the project fitted to the PreviewSkin, compiled): its shapes are the body as it is,
+                // a thin arm thin and a wide hip wide (XLION_POSE_RAGDOLL=0: the person's capsules below, as before)
+                if (const auto Ri = RagdollForPose(pDesc); Ri && Ri->m_nBones == std::uint32_t(nB) && !(xanimation::Env("XLION_POSE_RAGDOLL") && xanimation::Env("XLION_POSE_RAGDOLL")[0] == '0'))
+                {
+                    std::vector<xanimation::rigid> Rr(static_cast<std::size_t>(nB)); std::vector<float> Rs(static_cast<std::size_t>(nB));
+                    xanimation::RigidBoneWorlds(xanimation::skeleton_view{ R.m_Par }, R.m_Rest, xanimation::rigid{}, 1.0f, Rr, Rs);
+                    const auto G = xragdoll::ToBodyGraph(*Ri, Rr);
+                    float k = 1; if (R.m_Head >= 0 && R.m_LF >= 0) { const float a = (Rr[std::size_t(R.m_Head)].m_P - Rr[std::size_t(R.m_LF)].m_P).Length(); if (a > 1e-6f) k = (Pw[R.m_Head] - Pw[R.m_LF]).Length() / a; }      // (the ragdoll's metres in the model's units)
+                    if (G.m_Graph.m_bOk) for (auto P : xanimation::PartsFromBodies(G.m_Graph, nB))
+                    {
+                        const auto& F = Rr[std::size_t(P.m_Bone)]; P.m_A = ToLocal(P.m_Bone, (F.m_P + F.m_Q * P.m_A) * k); P.m_B = ToLocal(P.m_Bone, (F.m_P + F.m_Q * P.m_B) * k); P.m_Radius *= k; R.m_Parts.push_back(P);
+                    }
+                    R.m_bRagdollParts = !R.m_Parts.empty();
+                    std::printf("[Pose] the solid body from the character's ragdoll: %d parts (%s)\n", int(R.m_Parts.size()), R.m_bRagdollParts ? "its shapes" : "none: a person's capsules"); std::fflush(stdout);
+                }
                 float Leg = 0;
                 for (const auto& L : R.m_Limbs) if (L.m_End == R.m_LF || L.m_End == R.m_RF) Leg = std::max(Leg, (Pw[L.m_Root] - Pw[L.m_Mid]).Length() + (Pw[L.m_Mid] - Pw[L.m_End]).Length());
                 // (a person: two hands too, and stands up - the head above the hips by half a leg or more; a fox or a horse has hips, a head and
                 // two feet that are its hind ones: their front legs had no parts until this - 2026-12-30)
                 const bool bUpright = R.m_Hips >= 0 && R.m_Head >= 0 && Leg > 0 && Pw[R.m_Head].m_Y - Pw[R.m_Hips].m_Y > 0.5f * Leg;
-                if (Leg > 0 && R.m_Hips >= 0 && R.m_Head >= 0 && R.m_LF >= 0 && R.m_RF >= 0 && R.m_LH >= 0 && R.m_RH >= 0 && bUpright)
+                if (R.m_Parts.empty() && Leg > 0 && R.m_Hips >= 0 && R.m_Head >= 0 && R.m_LF >= 0 && R.m_RF >= 0 && R.m_LH >= 0 && R.m_RH >= 0 && bUpright)
                 {
                     auto Add = [&](int b, const xmath::fvec3& A, const xmath::fvec3& B, float Rad) { xanimation::solid_part P; P.m_Bone = b; P.m_A = ToLocal(b, A); P.m_B = ToLocal(b, B); P.m_Radius = Rad * Leg; R.m_Parts.push_back(P); };
                     // the trunk: hips to head, each bone to the next on the way (the neck thinner), the head a ball above its joint
@@ -6115,7 +6176,7 @@ namespace xanim_package_editor
             if (!PoseRig(Err)) return "PoseTool: " + Err;
             const auto& R = m_PT.m_Rig;
             const auto Pins = PoseEffectivePins(m_TimeSeconds);
-            std::string T = std::format("PoseTool: {}; time {:.3f} s; limits {}; auto feet {}; solid {}\n", m_PT.m_bOn ? "on" : "off", m_TimeSeconds, R.m_Lim.empty() ? "none (the skeleton's limits are off)" : PoseLimitsOn() ? "the skeleton's" : "off for this layer (BoneLimits)", m_PT.m_bAutoPins ? "on" : "off", R.m_Parts.empty() ? std::string("none (no bones to make parts from)") : std::format("{} ({} parts{})", m_PT.m_bSolid ? "on" : "off", R.m_Parts.size(), R.m_bBoneParts ? ", made from the bones" : ", a person's"));
+            std::string T = std::format("PoseTool: {}; time {:.3f} s; limits {}; auto feet {}; solid {}\n", m_PT.m_bOn ? "on" : "off", m_TimeSeconds, R.m_Lim.empty() ? "none (the skeleton's limits are off)" : PoseLimitsOn() ? "the skeleton's" : "off for this layer (BoneLimits)", m_PT.m_bAutoPins ? "on" : "off", R.m_Parts.empty() ? std::string("none (no bones to make parts from)") : std::format("{} ({} parts{})", m_PT.m_bSolid ? "on" : "off", R.m_Parts.size(), R.m_bBoneParts ? ", made from the bones" : R.m_bRagdollParts ? ", the ragdoll's shapes" : ", a person's"));
             for (int b : R.Effectors())
             {
                 ImVec2 S(-1, -1); for (const auto& [h, P] : m_PT.m_Screen) if (h == b) S = P;
