@@ -4424,7 +4424,8 @@ namespace xanim_package_editor
             std::vector<xanimation::two_bone_chain> m_Limbs;
             std::vector<xmath::fvec3>               m_AttachM;      // a handle's point in its bone's frame, model units (palm, sole; 0: the joint)
             std::vector<xmath::fvec3>               m_AttachB;      // the same in the bone's own units (body_ik's ik_task::m_Attach: scaled like the bone)
-            std::vector<xanimation::solid_part>     m_Parts;        // the solid body while posing: a capsule per part of a person (trunk, head, limbs, hands, feet); empty: not solid
+            std::vector<xanimation::solid_part>     m_Parts;        // the solid body while posing: a capsule per part of a person (trunk, head, limbs, hands, feet), else made from the bones (PartsFromBones); empty: not solid
+            bool                                    m_bBoneParts = false;   // the parts were made from the bones (not a person's)
             std::vector<xmath::fvec3>               m_ScaleW;       // each bone's model-space scale at rest (a grabbed point's model units into the bone's own)
             int count() const noexcept { return int(m_Par.size()); }
             int Find(std::string_view N) const noexcept
@@ -4550,7 +4551,10 @@ namespace xanim_package_editor
                 const auto ToLocal = [&](int b, const xmath::fvec3& P) { const auto A = Rw[b].ConjugateCopy() * (P - Pw[b]); return xmath::fvec3(A.m_X / std::max(1e-9f, Sc[b].m_X), A.m_Y / std::max(1e-9f, Sc[b].m_Y), A.m_Z / std::max(1e-9f, Sc[b].m_Z)); };
                 float Leg = 0;
                 for (const auto& L : R.m_Limbs) if (L.m_End == R.m_LF || L.m_End == R.m_RF) Leg = std::max(Leg, (Pw[L.m_Root] - Pw[L.m_Mid]).Length() + (Pw[L.m_Mid] - Pw[L.m_End]).Length());
-                if (Leg > 0 && R.m_Hips >= 0 && R.m_Head >= 0 && R.m_LF >= 0 && R.m_RF >= 0)
+                // (a person: two hands too, and stands up - the head above the hips by half a leg or more; a fox or a horse has hips, a head and
+                // two feet that are its hind ones: their front legs had no parts until this - 2026-12-30)
+                const bool bUpright = R.m_Hips >= 0 && R.m_Head >= 0 && Leg > 0 && Pw[R.m_Head].m_Y - Pw[R.m_Hips].m_Y > 0.5f * Leg;
+                if (Leg > 0 && R.m_Hips >= 0 && R.m_Head >= 0 && R.m_LF >= 0 && R.m_RF >= 0 && R.m_LH >= 0 && R.m_RH >= 0 && bUpright)
                 {
                     auto Add = [&](int b, const xmath::fvec3& A, const xmath::fvec3& B, float Rad) { xanimation::solid_part P; P.m_Bone = b; P.m_A = ToLocal(b, A); P.m_B = ToLocal(b, B); P.m_Radius = Rad * Leg; R.m_Parts.push_back(P); };
                     // the trunk: hips to head, each bone to the next on the way (the neck thinner), the head a ball above its joint
@@ -4574,6 +4578,8 @@ namespace xanim_package_editor
                         Add(L.m_End, xmath::fvec3(Pw[L.m_End].m_X, SoleY + r, Pw[L.m_End].m_Z), xmath::fvec3(Toe.m_X, SoleY + r, Toe.m_Z), 0.045f);
                     }
                 }
+                // any other body (an animal, a creature, a person without a head): parts made from its bones alone
+                if (R.m_Parts.empty()) { R.m_Parts = xanimation::PartsFromBones(R.m_Par, Views, R.m_Rest); R.m_bBoneParts = !R.m_Parts.empty(); }
             }
             m_PT.m_Rig = std::move(R); m_PT.m_RigKey = Key;
             return true;
@@ -5364,7 +5370,7 @@ namespace xanim_package_editor
             std::string Err;
             if (!PoseRig(Err)) return "PoseSettle: " + Err;
             const auto& R = m_PT.m_Rig;
-            if (R.m_Parts.empty()) return "PoseSettle: this body has no solid parts (a person: hips, a head and two legs)";
+            if (R.m_Parts.empty()) return "PoseSettle: this body has no solid parts or no hips";
             xanimation::pose P;
             if (!PoseAt(Seconds, P, Err)) return "PoseSettle: " + Err;
             const auto Pins = PoseEffectivePins(Seconds);
@@ -6022,8 +6028,8 @@ namespace xanim_package_editor
             ImGui::SameLine(); ImGui::Checkbox("Auto feet", &m_PT.m_bAutoPins);
             ImGui::SameLine(); ImGui::BeginDisabled(R.m_Parts.empty()); ImGui::Checkbox("Solid", &m_PT.m_bSolid); ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) xeditor::hint::Text(R.m_Parts.empty()
-                ? "Solid posing needs a body with hips, a head and two legs (other bodies: next)"
-                : "On: no part of the body goes into the floor or into another part while you pose - a hand stops on the floor or on the chest.\nOff: posing goes through (a sword through a body). Console: PoseDrag -Solid 0|1");
+                ? "Solid posing needs a body with bones to make its parts from"
+                : "On: no part of the body goes into the floor or into another part while you pose - a hand stops on the floor or on the chest.\nOff: posing goes through (a sword through a body). Console: PoseDrag -Solid 0|1\nA person's parts are sized from the leg; any other body's are made from its bones.");
             ImGui::SameLine(); ImGui::Checkbox("Keep feet paths", &m_PT.m_bPreserveFeet);
             if (ImGui::IsItemHovered()) xeditor::hint::Text("On: an edit keeps each foot on its own path while it swings, and pinned while it is down -\nmove the hips across a walk and the feet keep stepping. Off: only the feet in contact are held.\nConsole: PosePin -Preset \"Preserve 1|0\"");
             ImGui::SameLine(); ImGui::Checkbox("Paths", &m_Paths.m_bOn);
@@ -6071,7 +6077,7 @@ namespace xanim_package_editor
             if (!PoseRig(Err)) return "PoseTool: " + Err;
             const auto& R = m_PT.m_Rig;
             const auto Pins = PoseEffectivePins(m_TimeSeconds);
-            std::string T = std::format("PoseTool: {}; time {:.3f} s; limits {}; auto feet {}; solid {}\n", m_PT.m_bOn ? "on" : "off", m_TimeSeconds, R.m_Lim.empty() ? "none (the skeleton's limits are off)" : PoseLimitsOn() ? "the skeleton's" : "off for this layer (BoneLimits)", m_PT.m_bAutoPins ? "on" : "off", R.m_Parts.empty() ? std::string("none (not a person)") : std::format("{} ({} parts)", m_PT.m_bSolid ? "on" : "off", R.m_Parts.size()));
+            std::string T = std::format("PoseTool: {}; time {:.3f} s; limits {}; auto feet {}; solid {}\n", m_PT.m_bOn ? "on" : "off", m_TimeSeconds, R.m_Lim.empty() ? "none (the skeleton's limits are off)" : PoseLimitsOn() ? "the skeleton's" : "off for this layer (BoneLimits)", m_PT.m_bAutoPins ? "on" : "off", R.m_Parts.empty() ? std::string("none (no bones to make parts from)") : std::format("{} ({} parts{})", m_PT.m_bSolid ? "on" : "off", R.m_Parts.size(), R.m_bBoneParts ? ", made from the bones" : ", a person's"));
             for (int b : R.Effectors())
             {
                 ImVec2 S(-1, -1); for (const auto& [h, P] : m_PT.m_Screen) if (h == b) S = P;
