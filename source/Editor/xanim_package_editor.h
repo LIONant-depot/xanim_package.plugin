@@ -67,7 +67,7 @@ namespace xanim_package_editor
     struct playback_cmd : xundo::query_command_base
     {
         enum class kind { clip_map, clip_use, add_clips, read_clips, select_clip, play, pause, seek, set_speed, info, list_clips, kimodo_generate, kimodo_accept, kimodo_discard, kimodo_info, kimodo_settings, kimodo_inbetween, kimodo_inbetween_accept, kimodo_inbetween_discard, primitive_approach, anchor_move, interaction_validate, interaction_accept, interaction_list, space_weight, layer_add, layer_mask, layers_info, pose_key, suggest_pose, suggest_pose_accept, layer_timeline, layer_timeline_edit, layer_parent
-                        , pose_tool, pose_drag, pose_pin, pose_mirror, pose_copy, pose_paste, pose_suggest, kimodo_layer_add, kimodo_regenerate, kimodo_accept_candidate, kimodo_show, bake_to_pose, kimodo_takes_to_layers, kimodo_take_check, pose_rotate, new_clip, ik_key, key_selected, auto_key, clip_event, detect_footsteps, ball_flight, render_video, preview_overlay, motion_paths };
+                        , pose_tool, pose_drag, pose_pin, pose_mirror, pose_copy, pose_paste, pose_suggest, kimodo_layer_add, kimodo_regenerate, kimodo_accept_candidate, kimodo_show, bake_to_pose, kimodo_takes_to_layers, kimodo_take_check, pose_rotate, new_clip, ik_key, key_selected, auto_key, clip_event, detect_footsteps, ball_flight, render_video, preview_overlay, motion_paths, pose_settle };
 
         session&    m_Session;
         kind        m_Kind;
@@ -202,6 +202,8 @@ namespace xanim_package_editor
                 m_hD = m_Parser.addOption("Only",     "1: FK - only this bone turns (its tip goes toward the move)", false, 1);
                 m_hE = m_Parser.addOption("Time",     "Seconds (default: the playhead)", false, 1);
                 m_hF = m_Parser.addOption("Commit",   "0: preview only (nothing written); default 1: keys on the top Pose layer, one undo step", false, 1);
+                m_hG = m_Parser.addOption("Solid",    "1: the body solid (no part in the floor or in itself), 0: posing goes through; sets the Pose toolbar's Solid (default: as it is)", false, 1);
+                m_hH = m_Parser.addOption("Attach",   "\"x y z\": drag this point of the bone (its frame, model units) instead of its handle - as a press anywhere on the body", false, 1);
                 break;
             case kind::pose_pin:
                 m_hA = m_Parser.addOption("Handle", "A handle to pin or unpin (toggle)", false, 1);
@@ -263,6 +265,11 @@ namespace xanim_package_editor
                 m_hC = m_Parser.addOption("Time", "Seconds (default: the playhead)", false, 1);
                 break;
             case kind::kimodo_takes_to_layers:  m_hA = m_Parser.addOption("Layer", "The Pose layer whose stored takes become Kimodo layers", true, 1); break;
+            case kind::pose_settle:
+                m_hA = m_Parser.addOption("Time",   "Seconds (default: the playhead)", false, 1);
+                m_hB = m_Parser.addOption("Steps",  "At most this many steps (default 60)", false, 1);
+                m_hC = m_Parser.addOption("Commit", "0: preview only (nothing written); default 1: keys on the top Pose layer, one undo step", false, 1);
+                break;
             case kind::motion_paths:
                 m_hA = m_Parser.addOption("On",     "1: show the motion paths (hands, feet, hips, head) and onion skins around the playhead; 0: hide", false, 1);
                 m_hB = m_Parser.addOption("Window", "Seconds before and after the playhead the paths cover (default 1)", false, 1);
@@ -355,7 +362,7 @@ namespace xanim_package_editor
         drop_wait                                       m_DropWait;             // a drop that waits for the skeleton made for it (FindSkeleton)
         std::string                                     m_AddOn;                // the skeleton the last drop found by itself
         clip_map_view                                   m_ClipMap;              // the Map panel
-        playback_cmd                                    m_KimodoLayerAdd, m_KimodoRegenerate, m_KimodoAcceptCandidate, m_KimodoShow, m_BakeToPose, m_KimodoTakesToLayers, m_KimodoTakeCheck, m_PoseRotate, m_NewClip, m_IkKeyCmd, m_KeySelected, m_AutoKey, m_ClipEvent, m_DetectFootsteps, m_BallFlight, m_RenderVideoCmd, m_PreviewOverlayCmd, m_MotionPathsCmd;
+        playback_cmd                                    m_KimodoLayerAdd, m_KimodoRegenerate, m_KimodoAcceptCandidate, m_KimodoShow, m_BakeToPose, m_KimodoTakesToLayers, m_KimodoTakeCheck, m_PoseRotate, m_NewClip, m_IkKeyCmd, m_KeySelected, m_AutoKey, m_ClipEvent, m_DetectFootsteps, m_BallFlight, m_RenderVideoCmd, m_PreviewOverlayCmd, m_MotionPathsCmd, m_PoseSettleCmd;
         // KUX2 (R66): a runtime overlay slot (the Animation component's Overlay) previewed over the selected clip with the runtime's own mix
         std::string m_OvPrevClip, m_OvPrevFrom, m_OvPrevMaskFrom = "\x01"; bool m_bOvPrevAdditive = false; float m_OvPrevWeight = 1.0f;
         xanimation::skeleton_data m_OvPrevSD; const void* m_pOvPrevSkel = nullptr;
@@ -542,6 +549,7 @@ namespace xanim_package_editor
             , m_AutoKey              (m_Undo, *this, playback_cmd::kind::auto_key,                "AutoKey",              "Auto-key on (edits write keys) or off (an edit is a pending pose, shown, that K keys). Usage: AutoKey -On 1|0")
             , m_ClipEvent            (m_Undo, *this, playback_cmd::kind::clip_event,              "ClipEvent",            "The selected clip's events (T5: markers, footsteps, contacts, sync points; one undo step each). Usage: ClipEvent (list) | -Add name [-Kind k] [-Time s] [-End s] [-Bone b] | -Id id [-Time s] [-End s] [-Kind k] [-Name n] [-Bone b] | -Delete id")
             , m_MotionPathsCmd       (m_Undo, *this, playback_cmd::kind::motion_paths,            "MotionPaths",          "C88 motion sculpting: shows each effector's path (hands, feet, hips, head) over a window around the playhead - a tick per frame, colour by speed (blue slow, red fast), the playhead's point larger - and onion ghosts of the whole body before and after. Reports each path's length and top speed in the window. Usage: MotionPaths [-On 1|0] [-Window seconds] [-Onion n] [-Step frames]")
+            , m_PoseSettleCmd        (m_Undo, *this, playback_cmd::kind::pose_settle,             "PoseSettle",           "Settle: the body sinks under its weight (the hips and the free hands and head pulled down a step at a time, the pins held, the body solid) until it rests on the floor and its pins; then keys on the top Pose layer, one undo step. The G key over the view does the same. Usage: PoseSettle [-Time s] [-Steps n] [-Commit 0]")
             , m_PreviewOverlayCmd    (m_Undo, *this, playback_cmd::kind::preview_overlay,         "PreviewOverlay",       "Previews a runtime overlay slot over the selected clip, mixed as the Animation component's Overlay does (the clip over the pose from a bone, or added). Usage: PreviewOverlay -Clip name [-From bone] [-Additive 1] [-Weight 0..1]; -Clip \"\" turns it off")
             , m_RenderVideoCmd       (m_Undo, *this, playback_cmd::kind::render_video,            "RenderVideo",          "The selected clip as a video, as the preview shows it (skin, props, camera): one frame per editor frame, then ffmpeg encodes Cache\\Temp\\AnimVideo\\<clip>.mp4 (the frames stay in Cache\\Temp\\AnimVideo\\<clip>). Usage: RenderVideo [-Fps 30] [-Seconds s] [-Cancel 1]")
             , m_BallFlight           (m_Undo, *this, playback_cmd::kind::ball_flight,             "BallFlight",           "A kick's check: the ball (a preview prop) leaves with the kicking handle's speed at the contact (x1.1: a typical instep kick's transfer), its flight drawn for 2 s or to the ground (no air drag); reports speed, launch angle, height, distance. Usage: BallFlight [-Effector RightFoot] [-Time s] [-Prop Ball] [-Off 1]")
@@ -4416,6 +4424,8 @@ namespace xanim_package_editor
             std::vector<xanimation::two_bone_chain> m_Limbs;
             std::vector<xmath::fvec3>               m_AttachM;      // a handle's point in its bone's frame, model units (palm, sole; 0: the joint)
             std::vector<xmath::fvec3>               m_AttachB;      // the same in the bone's own units (body_ik's ik_task::m_Attach: scaled like the bone)
+            std::vector<xanimation::solid_part>     m_Parts;        // the solid body while posing: a capsule per part of a person (trunk, head, limbs, hands, feet); empty: not solid
+            std::vector<xmath::fvec3>               m_ScaleW;       // each bone's model-space scale at rest (a grabbed point's model units into the bone's own)
             int count() const noexcept { return int(m_Par.size()); }
             int Find(std::string_view N) const noexcept
             {
@@ -4437,6 +4447,18 @@ namespace xanim_package_editor
             pose_rig                            m_Rig; std::size_t m_RigKey = 0;
             std::set<int>                       m_Pins;                 // handles pinned by the user
             bool                                m_bAutoPins = true;     // the feet in contact at the playhead pinned too
+            bool                                m_bSolid = true;        // the body solid while posing: no part in the floor or in another part (solid_pose)
+            xanimation::solid_pose_report       m_SolidRep;             // the last solid solve's
+            xanimation::solid_pose              m_Solid;
+            // grab anywhere: a press on a part of the body (not a handle) becomes a drag of that point once the mouse moves; a click selects the bone
+            int                                 m_Press = -1;           // the part pressed (into m_Rig.m_Parts), until the mouse moves or is released
+            ImVec2                              m_PressAt{ 0, 0 };
+            xmath::fvec3                        m_PressAttachM{ 0, 0, 0 };   // the point pressed, in its bone's frame (model units)
+            bool                                m_bGrabPoint = false;   // the drag holds m_GrabAttachB of the bone, not its handle
+            xmath::fvec3                        m_GrabAttachB{ 0, 0, 0 };
+            int                                 m_PartHover = -1;       // the part under the mouse (drawn lit)
+            xmath::fvec3                        m_PartHit{ 0, 0, 0 };   // where, drawn space
+            xmath::fvec3                        m_PartA{ 0, 0, 0 }, m_PartB{ 0, 0, 0 };    // its segment, drawn space
             bool                                m_bPreserveFeet = true; // C88 (2): an edit's refine keeps each foot on its own path while it swings (contacts stay pinned) - the hips move, the feet keep stepping
             int                                 m_Drag = -1;            // the handle being dragged
             bool                                m_bFK = false;          // the drag turns that one bone (its tip handle)
@@ -4522,6 +4544,36 @@ namespace xanim_package_editor
                     for (int c = H + 1; c < nB; ++c) if (R.m_Par[c] == H) { Sum = Sum + Pw[c]; ++n; if (xstrtool::findI(R.m_Names[c], "middle") != std::string::npos) Mid = c; }
                     if (n) Set(H, Pw[H] + ((Mid >= 0 ? Pw[Mid] : Sum * (1.0f / n)) - Pw[H]) * 0.5f);
                 }
+                // the solid body (posing a solid body, 2026-12-30): a person's parts as capsules, sized from the leg's length (a person's
+                // proportions; the ragdoll's shapes fitted to the skin come next). A body without two legs, hips and a head stays as it was
+                R.m_ScaleW = Sc;
+                const auto ToLocal = [&](int b, const xmath::fvec3& P) { const auto A = Rw[b].ConjugateCopy() * (P - Pw[b]); return xmath::fvec3(A.m_X / std::max(1e-9f, Sc[b].m_X), A.m_Y / std::max(1e-9f, Sc[b].m_Y), A.m_Z / std::max(1e-9f, Sc[b].m_Z)); };
+                float Leg = 0;
+                for (const auto& L : R.m_Limbs) if (L.m_End == R.m_LF || L.m_End == R.m_RF) Leg = std::max(Leg, (Pw[L.m_Root] - Pw[L.m_Mid]).Length() + (Pw[L.m_Mid] - Pw[L.m_End]).Length());
+                if (Leg > 0 && R.m_Hips >= 0 && R.m_Head >= 0 && R.m_LF >= 0 && R.m_RF >= 0)
+                {
+                    auto Add = [&](int b, const xmath::fvec3& A, const xmath::fvec3& B, float Rad) { xanimation::solid_part P; P.m_Bone = b; P.m_A = ToLocal(b, A); P.m_B = ToLocal(b, B); P.m_Radius = Rad * Leg; R.m_Parts.push_back(P); };
+                    // the trunk: hips to head, each bone to the next on the way (the neck thinner), the head a ball above its joint
+                    std::vector<int> Up; int a0 = R.m_Head; for (; a0 >= 0 && a0 != R.m_Hips; a0 = R.m_Par[a0]) Up.push_back(a0);
+                    if (a0 != R.m_Hips) Up.clear();         // (the head is not above the hips: no trunk)
+                    std::reverse(Up.begin(), Up.end());     // the first bone above the hips ... the head
+                    int Below = R.m_Hips;
+                    for (int a : Up) { Add(Below, Pw[Below], Pw[a], xstrtool::findI(R.m_Names[Below], "neck") != std::string::npos ? 0.06f : 0.14f); Below = a; }
+                    const auto Dir = (Pw[R.m_Head] - Pw[R.m_Par[R.m_Head] >= 0 ? R.m_Par[R.m_Head] : R.m_Head]).NormalizeSafeCopy();
+                    Add(R.m_Head, Pw[R.m_Head] + Dir * (0.08f * Leg), Pw[R.m_Head] + Dir * (0.14f * Leg), 0.11f);
+                    // the limbs: upper and lower, then the hand to its palm and past it, the foot along its sole
+                    for (const auto& L : R.m_Limbs)
+                    {
+                        const bool bLeg = L.m_End == R.m_LF || L.m_End == R.m_RF;
+                        Add(L.m_Root, Pw[L.m_Root], Pw[L.m_Mid], bLeg ? 0.08f : 0.055f);
+                        Add(L.m_Mid, Pw[L.m_Mid], Pw[L.m_End], bLeg ? 0.055f : 0.045f);
+                        const auto Grip = Pw[L.m_End] + Rw[L.m_End] * R.m_AttachM[L.m_End];
+                        if (!bLeg) { Add(L.m_End, Pw[L.m_End], Pw[L.m_End] + (Grip - Pw[L.m_End]) * 2.0f, 0.04f); continue; }
+                        const float r = 0.045f * Leg; const int T = Child(L.m_End, "toe");
+                        const auto Toe = T >= 0 ? Pw[T] : Grip; const float SoleY = Grip.m_Y;
+                        Add(L.m_End, xmath::fvec3(Pw[L.m_End].m_X, SoleY + r, Pw[L.m_End].m_Z), xmath::fvec3(Toe.m_X, SoleY + r, Toe.m_Z), 0.045f);
+                    }
+                }
             }
             m_PT.m_Rig = std::move(R); m_PT.m_RigKey = Key;
             return true;
@@ -4532,6 +4584,45 @@ namespace xanim_package_editor
         {
             const auto& R = m_PT.m_Rig;
             return FK.WorldPosition(b) + (b >= 0 && b < int(R.m_AttachM.size()) ? FK.WorldRotation(b) * R.m_AttachM[b] : xmath::fvec3(0, 0, 0));
+        }
+
+        // a point in a bone's frame, model units -> the bone's own units (ik_task::m_Attach)
+        xmath::fvec3 PoseAttachB(int b, const xmath::fvec3& M) const noexcept
+        {
+            const auto& R = m_PT.m_Rig; if (b < 0 || b >= int(R.m_ScaleW.size())) return M;
+            const auto& S = R.m_ScaleW[b]; return xmath::fvec3(M.m_X / std::max(1e-9f, S.m_X), M.m_Y / std::max(1e-9f, S.m_Y), M.m_Z / std::max(1e-9f, S.m_Z));
+        }
+
+        // the part of the body under the mouse (into m_Rig.m_Parts; -1: none): the nearest capsule the ray from the eye meets, in pose P drawn
+        // with Offset (drawn - model). HitM: where, in the part's bone frame (model units); HitDrawn: where, drawn space
+        int PosePartAt(const xanimation::pose& P, const xmath::fvec3& Offset, const ImVec2& Mouse, xmath::fvec3& HitM, xmath::fvec3& HitDrawn) noexcept
+        {
+            const auto& R = m_PT.m_Rig; if (R.m_Parts.empty() || P.count() != R.count()) return -1;
+            xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(P);
+            const auto Eye = m_Viewport.m_Scene.m_View.getPosition() - Offset;      // (model space)
+            const auto Ray = m_Viewport.m_Scene.m_View.RayFromScreen(Mouse.x, Mouse.y).NormalizeSafeCopy();
+            int Best = -1; float BestT = 1e30f;
+            for (int i = 0; i < int(R.m_Parts.size()); ++i)
+            {
+                const auto& Pt = R.m_Parts[i];
+                const auto A = FK.WorldHandle(Pt.m_Bone, Pt.m_A), B = FK.WorldHandle(Pt.m_Bone, Pt.m_B);
+                // closest approach of the ray (t >= 0) and the segment (s in 0..1), then back along the ray to the surface
+                const auto d = B - A, w = Eye - A; const float a = d.Dot(d), b = d.Dot(Ray), e = d.Dot(w), c = Ray.Dot(w);
+                const float Den = a - b * b; float s = a > 1e-12f ? (Den > 1e-9f ? std::clamp((e - b * c) / Den, 0.0f, 1.0f) : 0.0f) : 0.0f;
+                float t = std::max(0.0f, b * s - c);
+                if (a > 1e-12f) s = std::clamp((t * b + e) / a, 0.0f, 1.0f);
+                t = std::max(0.0f, (A + d * s - Eye).Dot(Ray));
+                const float D = (Eye + Ray * t - (A + d * s)).Length();
+                if (D > Pt.m_Radius) continue;
+                const float tHit = std::max(0.0f, t - std::sqrt(std::max(0.0f, Pt.m_Radius * Pt.m_Radius - D * D)));
+                if (tHit < BestT) { BestT = tHit; Best = i; }
+            }
+            if (Best < 0) return -1;
+            const auto& Pt = R.m_Parts[Best]; const auto W = Eye + Ray * BestT;
+            HitM = FK.WorldRotation(Pt.m_Bone).ConjugateCopy() * (W - FK.WorldPosition(Pt.m_Bone));
+            HitDrawn = W + Offset;
+            m_PT.m_PartA = FK.WorldHandle(Pt.m_Bone, Pt.m_A) + Offset; m_PT.m_PartB = FK.WorldHandle(Pt.m_Bone, Pt.m_B) + Offset;
+            return Best;
         }
 
         bool PoseAt(double Seconds, xanimation::pose& P, std::string& Err) noexcept
@@ -4741,6 +4832,7 @@ namespace xanim_package_editor
         static std::string PoseReason(std::uint8_t r) noexcept
         {
             using namespace xanimation;
+            if (r & ik_reason::CONTACT)  return "the body is solid: held by the floor or by itself (Solid off lets it through)";
             if (r & ik_reason::CONFLICT) return "pins in conflict";
             if (r & ik_reason::LIMIT)    return "a joint limit";
             if (r & ik_reason::REACH)    return "beyond reach";
@@ -4752,7 +4844,7 @@ namespace xanim_package_editor
         // One solve from a baseline: the handle at TargetModel (model frame), the pins held where the baseline has them. Pure: same inputs,
         // same pose. pSeed (a drag's last result, may be Out): solved from it too, kept when as good (body_ik SolveSeeded: no jumps between
         // equally good poses while dragging).
-        bool PoseSolve(const xanimation::pose& Base, int Eff, const xmath::fvec3& TargetModel, bool bFK, const std::set<int>& Pins, xanimation::pose& Out, std::string& Note, float* pPinErrCm = nullptr, const xanimation::pose* pSeed = nullptr) noexcept
+        bool PoseSolve(const xanimation::pose& Base, int Eff, const xmath::fvec3& TargetModel, bool bFK, const std::set<int>& Pins, xanimation::pose& Out, std::string& Note, float* pPinErrCm = nullptr, const xanimation::pose* pSeed = nullptr, const xmath::fvec3* pAttachB = nullptr) noexcept
         {
             const auto& R = m_PT.m_Rig;
             const int nB = R.count();
@@ -4770,7 +4862,7 @@ namespace xanim_package_editor
             }
             else
             {
-                xanimation::ik_task T; T.m_Bone = Eff; T.m_bPosition = true; T.m_Position = TargetModel; T.m_Attach = R.m_AttachB[Eff]; Tasks.push_back(T);
+                xanimation::ik_task T; T.m_Bone = Eff; T.m_bPosition = true; T.m_Position = TargetModel; T.m_Attach = pAttachB ? *pAttachB : R.m_AttachB[Eff]; Tasks.push_back(T);     // (pAttachB: a point grabbed anywhere on the bone)
                 Set.m_TranslateBone = R.m_Hips;
                 for (int b : Pins)
                 {
@@ -4780,7 +4872,17 @@ namespace xanim_package_editor
                 }
             }
             std::vector<xanimation::ik_task_report> Rep(Tasks.size());
-            if (pSeed) S.SolveSeeded(Base, *pSeed, W, Tasks, Rep, Out, Set); else S.Solve(Base, W, Tasks, Rep, Out, Set);
+            m_PT.m_SolidRep = {};
+            if (!bFK && m_PT.m_bSolid && !R.m_Parts.empty())
+            {   // the body solid: the floor is the model's ground (y = 0), lowered to the lowest part where the pose already has one under it
+                float Floor = 0;
+                for (const auto& P : R.m_Parts) Floor = std::min(Floor, std::min(S.WorldHandle(P.m_Bone, P.m_A).m_Y, S.WorldHandle(P.m_Bone, P.m_B).m_Y) - P.m_Radius);
+                const xanimation::solid_plane Ground{ xmath::fvec3(0, Floor, 0), xmath::fvec3(0, 1, 0) };
+                m_PT.m_Solid.Setup(R.m_Par, PoseLimitsOn() ? std::span<const xanimation::joint_limit>(R.m_Lim) : std::span<const xanimation::joint_limit>{}, {}, R.m_Limbs, R.m_Parts);
+                xanimation::solid_pose_settings SS; SS.m_Margin = 1e30f; for (const auto& P : R.m_Parts) SS.m_Margin = std::min(SS.m_Margin, 0.1f * P.m_Radius);     // (a few mm on a person, in its own units)
+                m_PT.m_Solid.Solve(Base, pSeed ? *pSeed : xanimation::pose{}, W, Tasks, Rep, Out, { &Ground, 1 }, SS, &m_PT.m_SolidRep, Set);
+            }
+            else if (pSeed) S.SolveSeeded(Base, *pSeed, W, Tasks, Rep, Out, Set); else S.Solve(Base, W, Tasks, Rep, Out, Set);
             // why: the root never moves (only the hips do), so "locked" alone means the body was held by the pins or simply ran out of reach
             std::uint8_t Why = Rep[0].m_Reasons;
             if (!bFK && (Why & ~xanimation::ik_reason::BUDGET) == xanimation::ik_reason::LOCKED) Why = 0;
@@ -5220,7 +5322,66 @@ namespace xanim_package_editor
             return E.empty() ? std::format("KeySelected: {} key(s) at {:.3f} s ({})", nKeys, Seconds, bAll ? "every bone the layer owns" : R.m_Names[m_PT.m_FKBone]) : "KeySelected: " + E;
         }
 
-        std::string PoseDrag(const std::string& Effector, const xmath::fvec3& MoveCm, const std::string& PinArg, bool bFK, double Seconds, bool bCommit) noexcept
+        // Settle (posing a solid body, 2026-12-30): gravity in steps, not time - each step pulls the hips, and every free hand and the head, down by
+        // StepCm, the pins held, solved solid from the last step; it ends when nothing moved more than 1 mm, or after Steps. Deterministic
+        bool PoseSettleSolve(xanimation::pose& P, const std::set<int>& Pins, int Steps, int& nDone, float& LastMoveCm) noexcept
+        {
+            const auto& R = m_PT.m_Rig; nDone = 0; LastMoveCm = 0;
+            if (R.m_Parts.empty() || R.m_Hips < 0) return false;
+            const float StepM = 0.02f; const auto Base = P;
+            float Floor = 0;
+            { xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(Base); for (const auto& Pt : R.m_Parts) Floor = std::min(Floor, std::min(FK.WorldHandle(Pt.m_Bone, Pt.m_A).m_Y, FK.WorldHandle(Pt.m_Bone, Pt.m_B).m_Y) - Pt.m_Radius); }
+            const xanimation::solid_plane Ground{ xmath::fvec3(0, Floor, 0), xmath::fvec3(0, 1, 0) };
+            m_PT.m_Solid.Setup(R.m_Par, PoseLimitsOn() ? std::span<const xanimation::joint_limit>(R.m_Lim) : std::span<const xanimation::joint_limit>{}, {}, R.m_Limbs, R.m_Parts);
+            xanimation::solid_pose_settings SS; SS.m_Margin = 1e30f; for (const auto& Pt : R.m_Parts) SS.m_Margin = std::min(SS.m_Margin, 0.1f * Pt.m_Radius);
+            xanimation::body_ik_settings Set; Set.m_TranslateBone = R.m_Hips; Set.m_Iterations = 16;
+            for (int k = 0; k < Steps; ++k)
+            {
+                xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(P);
+                std::vector<xanimation::ik_task> Tasks;
+                auto Down = [&](int b, float W) { xanimation::ik_task T; T.m_Bone = b; T.m_bPosition = true; T.m_Position = FK.WorldPosition(b) - xmath::fvec3(0, StepM, 0); T.m_Weight = W; Tasks.push_back(T); };
+                Down(R.m_Hips, 1.0f);
+                for (int b : { R.m_LH, R.m_RH, R.m_Head }) if (b >= 0 && !Pins.count(b)) Down(b, 0.3f);
+                for (int b : Pins)
+                {   // (held where the pose BEFORE the settle has them, so they never drift step by step)
+                    if (b < 0 || b >= R.count()) continue;
+                    xanimation::body_ik F0; F0.Setup(R.m_Par); F0.ComputeWorld(Base);
+                    xanimation::ik_task Pn; Pn.m_Bone = b; Pn.m_bPosition = true; Pn.m_Position = F0.WorldPosition(b) + F0.WorldRotation(b) * R.m_AttachM[b]; Pn.m_Attach = R.m_AttachB[b];
+                    Pn.m_bOrientation = true; Pn.m_Orientation = F0.WorldRotation(b); Pn.m_bHard = true; Tasks.push_back(Pn);
+                }
+                std::vector<xanimation::ik_task_report> Rep(Tasks.size()); xanimation::pose Out;
+                m_PT.m_Solid.Solve(P, xanimation::pose{}, R.m_Owned, Tasks, Rep, Out, { &Ground, 1 }, SS, &m_PT.m_SolidRep, Set);
+                xanimation::body_ik F1; F1.Setup(R.m_Par); F1.ComputeWorld(Out);
+                // (at rest: nothing pulled fell more than 1 mm this step - a hand that only swings where it hangs is not falling)
+                float Move = 0; for (const auto& T : Tasks) if (!T.m_bHard) Move = std::max(Move, FK.WorldPosition(T.m_Bone).m_Y - F1.WorldPosition(T.m_Bone).m_Y);
+                P = Out; ++nDone; LastMoveCm = Move * 100.0f;
+                if (Move < 0.001f) break;
+            }
+            return true;
+        }
+        std::string PoseSettle(double Seconds, int Steps, bool bCommit) noexcept
+        {
+            std::string Err;
+            if (!PoseRig(Err)) return "PoseSettle: " + Err;
+            const auto& R = m_PT.m_Rig;
+            if (R.m_Parts.empty()) return "PoseSettle: this body has no solid parts (a person: hips, a head and two legs)";
+            xanimation::pose P;
+            if (!PoseAt(Seconds, P, Err)) return "PoseSettle: " + Err;
+            const auto Pins = PoseEffectivePins(Seconds);
+            xanimation::body_ik F0; F0.Setup(R.m_Par); F0.ComputeWorld(P); const auto Hips0 = F0.WorldPosition(R.m_Hips);
+            int n = 0; float Last = 0;
+            if (!PoseSettleSolve(P, Pins, Steps, n, Last)) return "PoseSettle: nothing to settle";
+            xanimation::body_ik F1; F1.Setup(R.m_Par); F1.ComputeWorld(P);
+            const auto& SR = m_PT.m_SolidRep;
+            const auto Head = std::format("PoseSettle at {:.3f} s: {} steps, {} (the last step fell {:.2f} cm); the hips went down {:.1f} cm; touching {}, deepest in {:.2f} (model units)"
+                , Seconds, n, Last < 0.1f ? "at rest" : "still falling", Last, (Hips0.m_Y - F1.WorldPosition(R.m_Hips).m_Y) * 100.0f, SR.m_Touching, SR.m_DeepestIn);
+            if (!bCommit) { m_PT.m_Preview = P; m_PT.m_bPreview = true; m_PT.m_PreviewTime = Seconds; return Head + " (preview only)"; }
+            m_PT.m_bPreview = false;
+            if (!m_PT.m_bAutoKey) return Head + "\n" + PosePend(P, Seconds);
+            return Head + "\n" + PoseCommit(P, Seconds, "Pose settle", R.m_Hips);
+        }
+
+        std::string PoseDrag(const std::string& Effector, const xmath::fvec3& MoveCm, const std::string& PinArg, bool bFK, double Seconds, bool bCommit, const xmath::fvec3* pAttachM = nullptr) noexcept
         {
             std::string Err;
             if (!PoseRig(Err)) return "PoseDrag: " + Err;
@@ -5235,12 +5396,16 @@ namespace xanim_package_editor
             xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(Base);
             int Moved = Eff;
             if (bFK) for (int c = Eff + 1; c < R.count(); ++c) if (R.m_Par[c] == Eff) { Moved = c; break; }
-            const auto Target = (bFK ? FK.WorldPosition(Moved) : HandleModel(FK, Eff)) + MoveCm * 0.01f;
+            // -Attach: a point anywhere on the bone (its frame, model units) is what is dragged, as a press on the body does
+            xmath::fvec3 AttB(0, 0, 0); if (pAttachM) AttB = PoseAttachB(Eff, *pAttachM);
+            const auto Target = (bFK ? FK.WorldPosition(Moved) : pAttachM ? FK.WorldPosition(Eff) + FK.WorldRotation(Eff) * *pAttachM : HandleModel(FK, Eff)) + MoveCm * 0.01f;
             xanimation::pose Out; std::string Note; float PinErr = 0;
-            if (!PoseSolve(Base, Eff, Target, bFK, Pins, Out, Note, &PinErr)) return "PoseDrag: " + Note;
+            if (!PoseSolve(Base, Eff, Target, bFK, Pins, Out, Note, &PinErr, nullptr, pAttachM && !bFK ? &AttB : nullptr)) return "PoseDrag: " + Note;
             m_PT.m_Note = Note; m_PT.m_LastEff = Eff;
             std::string PinText; for (int b : Pins) if (b != Eff) PinText += (PinText.empty() ? "" : " ") + R.Name(b);
-            const auto Head = std::format("PoseDrag: {} {} at {:.3f} s: {}; pins [{}] held within {:.3f} cm", bFK ? "FK" : "IK", R.Name(Eff), Seconds, Note, PinText, PinErr);
+            const auto& SR = m_PT.m_SolidRep;
+            const auto SolidText = SR.m_Rounds ? std::format("; solid: {} rounds, {} keep-outs, {} touching, deepest in {:.2f} (plain {:.2f}, model units)", SR.m_Rounds, SR.m_KeepOuts, SR.m_Touching, SR.m_DeepestIn, SR.m_DeepestWas) : std::string("; solid off");
+            const auto Head = std::format("PoseDrag: {} {} at {:.3f} s: {}; pins [{}] held within {:.3f} cm{}", bFK ? "FK" : "IK", R.Name(Eff), Seconds, Note, PinText, PinErr, SolidText);
             if (!bCommit) { m_PT.m_Preview = Out; m_PT.m_bPreview = true; m_PT.m_PreviewTime = Seconds; return Head + " (preview only)\n" + EditScopeText(); }
             m_PT.m_bPreview = false;
             if (!m_PT.m_bAutoKey) return Head + "\n" + PosePend(Out, Seconds);         // auto-key off: pending until K
@@ -5354,7 +5519,7 @@ namespace xanim_package_editor
                     const float Den = Ray.Dot(m_PT.m_Normal);
                     if (std::abs(Den) > 1e-6f) m_PT.m_Target = Eye + Ray * ((m_PT.m_Plane - Eye).Dot(m_PT.m_Normal) / Den);
                     std::string Note;
-                    PoseSolve(m_PT.m_Base, m_PT.m_Drag, m_PT.m_Target - m_PT.m_Offset, m_PT.m_bFK, m_PT.m_DragPins, m_PT.m_Preview, Note, nullptr, &m_PT.m_Preview);
+                    PoseSolve(m_PT.m_Base, m_PT.m_Drag, m_PT.m_Target - m_PT.m_Offset, m_PT.m_bFK, m_PT.m_DragPins, m_PT.m_Preview, Note, nullptr, &m_PT.m_Preview, m_PT.m_bGrabPoint ? &m_PT.m_GrabAttachB : nullptr);
                     m_PT.m_Note = Note; m_PT.m_bPreview = true; m_PT.m_PreviewTime = m_PT.m_Time;
                     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
                     {   // released: the keys, one undo step
@@ -5595,6 +5760,28 @@ namespace xanim_package_editor
                 if (bHot) DL->AddText(ImVec2(S.x + 22, S.y - 8), IM_COL32(255, 255, 255, 255), std::format("{}{}", R.Name(b), bPin ? " (pinned)" : " (drag it)").c_str());
                 if (bPinHot) DL->AddText(ImVec2(S.x + 22, S.y - 22), IM_COL32(255, 255, 255, 255), bPin ? "click: unpin" : "click: pin here");
             }
+            // a part held still by Ctrl-click (a bone that is no handle): the pin at its joint
+            for (int b : Pins)
+            {
+                if (b < 0 || b >= R.count() || m_PT.m_HandleAt.count(b)) continue;
+                ImVec2 S; if (!m_Viewport.Project(m_PoseBones[b].m_Position, S)) continue;
+                xskeleton_editor::handles::Draw(*DL, S, xskeleton_editor::handles::kind::pinned, false, false);
+            }
+            // the part under the mouse, lit: press and drag to pull that point; Ctrl-click holds it still
+            if (m_PT.m_PartHover >= 0 && m_PT.m_Drag < 0)
+            {
+                ImVec2 A, B, H;
+                if (m_Viewport.Project(m_PT.m_PartA, A) && m_Viewport.Project(m_PT.m_PartB, B) && m_Viewport.Project(m_PT.m_PartHit, H))
+                {
+                    const auto& Pt = R.m_Parts[m_PT.m_PartHover];
+                    ImVec2 E; const bool bE = m_Viewport.Project(m_PT.m_PartA + xmath::fvec3(0, Pt.m_Radius, 0), E);
+                    const float Th = bE ? std::max(4.0f, 2.0f * std::sqrt((E.x - A.x) * (E.x - A.x) + (E.y - A.y) * (E.y - A.y))) : 8.0f;
+                    DL->AddLine(A, B, IM_COL32(255, 210, 90, 70), Th);
+                    DL->AddCircleFilled(H, 4.0f, IM_COL32(255, 210, 90, 230));
+                    const bool bPinned = Pins.count(Pt.m_Bone) > 0;
+                    DL->AddText(ImVec2(H.x + 10, H.y - 8), IM_COL32(255, 255, 255, 220), std::format("{}: drag{}", R.Name(Pt.m_Bone), bPinned ? " (pinned: Ctrl-click frees it)" : ", Ctrl-click: hold still").c_str());
+                }
+            }
             {
                 const ImVec2 M = ImGui::GetIO().MousePos;
                 m_PT.m_PinHover = -1;
@@ -5651,6 +5838,47 @@ namespace xanim_package_editor
                 if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) { m_PT.m_Hover = m_Paths.m_Grab; m_PT.m_bHoverTip = false; bGrab = true; }
                 if (m_Paths.m_Grab != m_PT.m_Hover || !bGrab) m_Paths.m_Grab = -1;
             }
+            // grab anywhere: the part of the body under the mouse (lit when drawn); a press on it that moves 4 px is a drag of that point
+            m_PT.m_PartHover = -1;
+            if (m_Viewport.Over() && m_PT.m_Drag < 0 && m_PT.m_Hover < 0 && m_PT.m_PinHover < 0 && !R.m_Parts.empty() && int(m_PoseBones.size()) == R.count())
+            {
+                std::string E3; xanimation::pose Now;
+                if (PoseAt(m_TimeSeconds, Now, E3))
+                {
+                    xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(Now);
+                    const auto Off = m_PoseBones[0].m_Position - FK.WorldPosition(0);
+                    xmath::fvec3 HitM;
+                    m_PT.m_PartHover = PosePartAt(Now, Off, ImGui::GetIO().MousePos, HitM, m_PT.m_PartHit);
+                    if (m_PT.m_PartHover >= 0 && m_PT.m_Press < 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::GetIO().KeyCtrl && !m_bMaskEdit && !ImGuizmo::IsOver())
+                    { m_PT.m_Press = m_PT.m_PartHover; m_PT.m_PressAt = ImGui::GetIO().MousePos; m_PT.m_PressAttachM = HitM; }
+                    else if (m_PT.m_PartHover >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::GetIO().KeyCtrl)
+                        PoseTogglePin(R.m_Parts[m_PT.m_PartHover].m_Bone);      // Ctrl-click: that part held still (its bone pinned)
+                }
+            }
+            if (m_PT.m_Press >= 0 && m_PT.m_Drag < 0)
+            {
+                const ImVec2 Mouse = ImGui::GetIO().MousePos;
+                if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || m_PT.m_Press >= int(R.m_Parts.size())) m_PT.m_Press = -1;     // a click: the bone pick below did its work
+                else if ((Mouse.x - m_PT.m_PressAt.x) * (Mouse.x - m_PT.m_PressAt.x) + (Mouse.y - m_PT.m_PressAt.y) * (Mouse.y - m_PT.m_PressAt.y) > 16.0f)
+                {
+                    std::string E2;
+                    const int Bone = R.m_Parts[m_PT.m_Press].m_Bone; m_PT.m_Press = -1;
+                    if (PoseAt(m_TimeSeconds, m_PT.m_Base, E2))
+                    {
+                        m_PT.m_bFK = false; m_PT.m_Drag = Bone; m_PT.m_Time = m_TimeSeconds; m_PT.m_Cand = -1;
+                        m_PT.m_bGrabPoint = true; m_PT.m_GrabAttachB = PoseAttachB(Bone, m_PT.m_PressAttachM);
+                        m_PT.m_DragPins = PoseEffectivePins(m_TimeSeconds);
+                        m_PT.m_Preview = m_PT.m_Base;
+                        xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(m_PT.m_Base);
+                        m_PT.m_Offset = m_PoseBones[Bone].m_Position - FK.WorldPosition(Bone);
+                        m_PT.m_Plane = m_PT.m_Start = FK.WorldPosition(Bone) + FK.WorldRotation(Bone) * m_PT.m_PressAttachM + m_PT.m_Offset;
+                        m_PT.m_Target = m_PT.m_Start;
+                        m_PT.m_Normal = m_Viewport.m_Scene.m_View.RayFromScreen(m_PT.m_PressAt.x, m_PT.m_PressAt.y).NormalizeSafeCopy();
+                        m_PT.m_FKBone = -1;
+                    }
+                    else m_PT.m_Note = E2;
+                }
+            }
             // mouse: a handle wins over a bone pick; right-click pins; a click on a bone selects it for FK
             if ((m_Viewport.Over() || bGrab) && m_PT.m_Drag < 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Middle))
             {
@@ -5658,7 +5886,7 @@ namespace xanim_package_editor
                 if (m_PT.m_PinHover >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) PoseTogglePin(m_PT.m_PinHover);
                 else if (m_PT.m_Hover >= 0 && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || bGrab))
                 {
-                    m_Paths.m_Grab = -1;
+                    m_Paths.m_Grab = -1; m_PT.m_bGrabPoint = false; m_PT.m_Press = -1;
                     std::string E2;
                     if (PoseAt(m_TimeSeconds, m_PT.m_Base, E2))
                     {
@@ -5689,6 +5917,7 @@ namespace xanim_package_editor
             {
                 if (ImGui::IsKeyPressed(ImGuiKey_S, false) && !ImGui::GetIO().KeyCtrl) xeditor::LogConsole(PoseSuggest("", m_PT.m_Prompt).substr(0, 300), xeditor::log_source::User);
                 if (ImGui::IsKeyPressed(ImGuiKey_K, false) && !ImGui::GetIO().KeyCtrl) xeditor::LogConsole(KeySelected(m_TimeSeconds, ImGui::GetIO().KeyShift).substr(0, 300), xeditor::log_source::User);
+                if (ImGui::IsKeyPressed(ImGuiKey_G, false) && !ImGui::GetIO().KeyCtrl && !R.m_Parts.empty()) xeditor::LogConsole(PoseSettle(m_TimeSeconds, 60, true).substr(0, 300), xeditor::log_source::User);     // settle: the body rests on the floor and its pins
                 if (m_PT.m_Cand >= 0)
                 {
                     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !m_Suggest.m_Candidates.empty()) m_PT.m_Cand = (m_PT.m_Cand + 1) % int(m_Suggest.m_Candidates.size());
@@ -5791,6 +6020,10 @@ namespace xanim_package_editor
                     : "Posing and IK keys keep every joint inside the skeleton's limits (this Pose layer's BoneLimits).\nTurn off only for an impossible pose, such as a broken leg.");
             }
             ImGui::SameLine(); ImGui::Checkbox("Auto feet", &m_PT.m_bAutoPins);
+            ImGui::SameLine(); ImGui::BeginDisabled(R.m_Parts.empty()); ImGui::Checkbox("Solid", &m_PT.m_bSolid); ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) xeditor::hint::Text(R.m_Parts.empty()
+                ? "Solid posing needs a body with hips, a head and two legs (other bodies: next)"
+                : "On: no part of the body goes into the floor or into another part while you pose - a hand stops on the floor or on the chest.\nOff: posing goes through (a sword through a body). Console: PoseDrag -Solid 0|1");
             ImGui::SameLine(); ImGui::Checkbox("Keep feet paths", &m_PT.m_bPreserveFeet);
             if (ImGui::IsItemHovered()) xeditor::hint::Text("On: an edit keeps each foot on its own path while it swings, and pinned while it is down -\nmove the hips across a walk and the feet keep stepping. Off: only the feet in contact are held.\nConsole: PosePin -Preset \"Preserve 1|0\"");
             ImGui::SameLine(); ImGui::Checkbox("Paths", &m_Paths.m_bOn);
@@ -5838,7 +6071,7 @@ namespace xanim_package_editor
             if (!PoseRig(Err)) return "PoseTool: " + Err;
             const auto& R = m_PT.m_Rig;
             const auto Pins = PoseEffectivePins(m_TimeSeconds);
-            std::string T = std::format("PoseTool: {}; time {:.3f} s; limits {}; auto feet {}\n", m_PT.m_bOn ? "on" : "off", m_TimeSeconds, R.m_Lim.empty() ? "none (the skeleton's limits are off)" : PoseLimitsOn() ? "the skeleton's" : "off for this layer (BoneLimits)", m_PT.m_bAutoPins ? "on" : "off");
+            std::string T = std::format("PoseTool: {}; time {:.3f} s; limits {}; auto feet {}; solid {}\n", m_PT.m_bOn ? "on" : "off", m_TimeSeconds, R.m_Lim.empty() ? "none (the skeleton's limits are off)" : PoseLimitsOn() ? "the skeleton's" : "off for this layer (BoneLimits)", m_PT.m_bAutoPins ? "on" : "off", R.m_Parts.empty() ? std::string("none (not a person)") : std::format("{} ({} parts)", m_PT.m_bSolid ? "on" : "off", R.m_Parts.size()));
             for (int b : R.Effectors())
             {
                 ImVec2 S(-1, -1); for (const auto& [h, P] : m_PT.m_Screen) if (h == b) S = P;
@@ -7259,9 +7492,12 @@ namespace xanim_package_editor
             std::string Eff, Mv, Pins, Only, Time, Commit; xmath::fvec3 M(0, 0, 0);
             if (!xeditor::cmd_util::GetArg(m_Parser, m_hA, Eff) || !xeditor::cmd_util::GetArg(m_Parser, m_hB, Mv) || xanimation::Scan(Mv.c_str(), "%f %f %f", &M.m_X, &M.m_Y, &M.m_Z) != 3) return "PoseDrag: -Effector name -Move \"dx dy dz\" (cm)";
             xeditor::cmd_util::GetArg(m_Parser, m_hC, Pins); xeditor::cmd_util::GetArg(m_Parser, m_hD, Only); xeditor::cmd_util::GetArg(m_Parser, m_hF, Commit);
+            if (std::string Solid; xeditor::cmd_util::GetArg(m_Parser, m_hG, Solid)) S.m_PT.m_bSolid = !(Solid == "0" || Solid == "false");
             double T = S.m_TimeSeconds;
             if (xeditor::cmd_util::GetArg(m_Parser, m_hE, Time) && (std::from_chars(Time.data(), Time.data() + Time.size(), T).ec != std::errc() || T < 0)) return "PoseDrag: -Time is seconds";
-            return S.PoseDrag(Eff, M, Pins, Only == "1" || Only == "true", T, !(Commit == "0" || Commit == "false"));
+            std::string At; xmath::fvec3 A(0, 0, 0); const bool bAt = xeditor::cmd_util::GetArg(m_Parser, m_hH, At);
+            if (bAt && xanimation::Scan(At.c_str(), "%f %f %f", &A.m_X, &A.m_Y, &A.m_Z) != 3) return "PoseDrag: -Attach \"x y z\" (the bone's frame, model units)";
+            return S.PoseDrag(Eff, M, Pins, Only == "1" || Only == "true", T, !(Commit == "0" || Commit == "false"), bAt ? &A : nullptr);
         }
         case kind::new_clip:
         {
@@ -7306,6 +7542,14 @@ namespace xanim_package_editor
             return S.ClipEvent(A, I, D, K, T, E, B, N);
         }
         case kind::detect_footsteps: return S.DetectFootsteps();
+        case kind::pose_settle:
+        {
+            std::string Tm, St, Cm; double T = S.m_TimeSeconds; int Steps = 60;
+            if (xeditor::cmd_util::GetArg(m_Parser, m_hA, Tm) && (std::from_chars(Tm.data(), Tm.data() + Tm.size(), T).ec != std::errc() || T < 0)) return "PoseSettle: -Time is seconds";
+            if (xeditor::cmd_util::GetArg(m_Parser, m_hB, St)) std::from_chars(St.data(), St.data() + St.size(), Steps);
+            xeditor::cmd_util::GetArg(m_Parser, m_hC, Cm);
+            return S.PoseSettle(T, std::clamp(Steps, 1, 1000), !(Cm == "0" || Cm == "false"));
+        }
         case kind::motion_paths:
         {
             std::string On, Wn, On2, St;
