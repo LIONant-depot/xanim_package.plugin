@@ -6086,6 +6086,28 @@ namespace xanim_package_editor
                 T += std::format("handle {} ({}): screen {:.0f} {:.0f}; pin icon {:.0f} {:.0f}; attach {:.3f} {:.3f} {:.3f} ({}){}{}\n", R.Name(b), R.m_Names[b], S.x, S.y, Pc.x, Pc.y, A.m_X, A.m_Y, A.m_Z, A.Length() > 0 ? (b == R.m_LF || b == R.m_RF ? "sole" : "palm") : "the joint", Pins.count(b) ? " pinned" : "", m_PT.m_Pins.count(b) ? " (by the user)" : m_PT.m_Unpinned.count(b) ? " (contact pin off)" : "");
             }
             T += "contacts: " + m_PT.m_ContactText + "\n";
+            // the solid parts on screen (the middle of each, where a press grabs it), the one under the mouse, and the pins: what a test of the
+            // mouse needs to press a part, and to see a Ctrl-click hold it
+            {
+                std::string E3; xanimation::pose Now;
+                if (!R.m_Parts.empty() && int(m_PoseBones.size()) == R.count() && PoseAt(m_TimeSeconds, Now, E3))
+                {
+                    xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(Now);
+                    const auto Off = m_PoseBones[0].m_Position - FK.WorldPosition(0);
+                    for (int i = 0; i < int(R.m_Parts.size()); ++i)
+                    {
+                        const auto& Pt = R.m_Parts[i]; ImVec2 Sc(-1, -1);
+                        const auto Mid = (FK.WorldHandle(Pt.m_Bone, Pt.m_A) + FK.WorldHandle(Pt.m_Bone, Pt.m_B)) * 0.5f + Off;
+                        if (!m_Viewport.Project(Mid, Sc)) Sc = ImVec2(-1, -1);
+                        T += std::format("part {} {}: screen {:.0f} {:.0f}\n", i, R.m_Names[Pt.m_Bone], Sc.x, Sc.y);
+                    }
+                }
+                T += std::format("under the mouse: {}\n", m_PT.m_PartHover >= 0 && m_PT.m_PartHover < int(R.m_Parts.size()) ? R.m_Names[R.m_Parts[m_PT.m_PartHover].m_Bone] : std::string("none"));
+                std::string Pn; for (int b : PoseEffectivePins(m_TimeSeconds)) { if (!Pn.empty()) Pn += ' '; Pn += R.m_Names[b]; }
+                T += "pins: " + (Pn.empty() ? std::string("none") : Pn) + "\n";
+                const auto& SR = m_PT.m_SolidRep;
+                T += std::format("solid, the last solve: {} rounds, {} keep-outs, {} touching, deepest in {:.2f} (plain {:.2f}, model units)\n", SR.m_Rounds, SR.m_KeepOuts, SR.m_Touching, SR.m_DeepestIn, SR.m_DeepestWas);
+            }
             if (m_PT.m_FKBone >= 0) T += std::format("FK bone: {}; tip screen {:.0f} {:.0f}\n", R.m_Names[m_PT.m_FKBone], m_PT.m_TipScreen.x, m_PT.m_TipScreen.y);
             T += std::format("drag: {}; last: {}; candidates {} (showing {})", m_PT.m_Drag >= 0 ? R.Name(m_PT.m_Drag) : "none", m_PT.m_Note.empty() ? "(none)" : m_PT.m_Note, m_Suggest.m_Candidates.size(), m_PT.m_Cand);
             return T;
