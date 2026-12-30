@@ -5494,6 +5494,19 @@ namespace xanim_package_editor
             return E.empty() ? "PoseSuggest: " + Out : "PoseSuggest: " + E;
         }
 
+        // the last solid solve's touches with their places on screen, while a drag shows its preview (none otherwise: the pose drawn is then
+        // not the one they were found on)
+        std::vector<std::pair<xanimation::solid_touch, ImVec2>> PoseTouchesOnScreen() noexcept
+        {
+            std::vector<std::pair<xanimation::solid_touch, ImVec2>> Out;
+            const auto& R = m_PT.m_Rig;
+            if (!m_PT.m_bSolid || m_PT.m_Drag < 0 || !m_PT.m_bPreview || m_PT.m_SolidRep.m_Touches.empty() || m_PT.m_Preview.count() != R.count() || int(m_PoseBones.size()) != R.count()) return Out;
+            xanimation::body_ik FK; FK.Setup(R.m_Par); FK.ComputeWorld(m_PT.m_Preview);
+            const auto Off = m_PoseBones[0].m_Position - FK.WorldPosition(0);       // (the preview as it is drawn: PoseToBones' offset)
+            for (const auto& Tc : m_PT.m_SolidRep.m_Touches) { ImVec2 S; if (m_Viewport.Project(Tc.m_Point + Off, S)) Out.push_back({ Tc, S }); }
+            return Out;
+        }
+
         // the bones as drawn, from a local pose (the editor's own FK: scales included) shifted by the drawn offset
         void PoseToBones(const xanimation::pose& P, const xmath::fvec3& Off) noexcept
         {
@@ -5806,6 +5819,12 @@ namespace xanim_package_editor
                     const bool bPinned = Pins.count(Pt.m_Bone) > 0;
                     DL->AddText(ImVec2(H.x + 10, H.y - 8), IM_COL32(255, 255, 255, 220), std::format("{}: drag{}", R.Name(Pt.m_Bone), bPinned ? " (pinned: Ctrl-click frees it)" : ", Ctrl-click: hold still").c_str());
                 }
+            }
+            // where the solid body touches while it is dragged (what holds the pose back): a glow at each touch, on the floor or on another part
+            for (const auto& [Tc, S] : PoseTouchesOnScreen())
+            {
+                DL->AddCircleFilled(S, 10.0f, Tc.m_bFloor ? IM_COL32(255, 140, 60, 55) : IM_COL32(255, 90, 140, 55));
+                DL->AddCircleFilled(S, 4.5f, Tc.m_bFloor ? IM_COL32(255, 160, 80, 230) : IM_COL32(255, 110, 160, 230));
             }
             {
                 const ImVec2 M = ImGui::GetIO().MousePos;
@@ -6126,6 +6145,7 @@ namespace xanim_package_editor
                 T += "pins: " + (Pn.empty() ? std::string("none") : Pn) + "\n";
                 const auto& SR = m_PT.m_SolidRep;
                 T += std::format("solid, the last solve: {} rounds, {} keep-outs, {} touching, deepest in {:.2f} (plain {}, model units)\n", SR.m_Rounds, SR.m_KeepOuts, SR.m_Touching, SR.m_DeepestIn, SR.m_DeepestWas < 0 ? std::string("not known: a drag's frame") : std::format("{:.2f}", SR.m_DeepestWas));
+                for (const auto& [Tc, S] : PoseTouchesOnScreen()) T += std::format("touch {} ({}): screen {:.0f} {:.0f}\n", R.m_Names[Tc.m_Bone], Tc.m_bFloor ? "the floor" : "another part", S.x, S.y);
                 if (m_PT.m_DragSolves > 0) T += std::format("the last drag: {} solves, {:.2f} ms each on average, the slowest {:.2f} ms, the last {:.2f} ms\n", m_PT.m_DragSolves, m_PT.m_DragMs / m_PT.m_DragSolves, m_PT.m_DragMaxMs, m_PT.m_LastSolveMs);
             }
             if (m_PT.m_FKBone >= 0) T += std::format("FK bone: {}; tip screen {:.0f} {:.0f}\n", R.m_Names[m_PT.m_FKBone], m_PT.m_TipScreen.x, m_PT.m_TipScreen.y);
