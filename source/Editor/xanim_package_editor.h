@@ -475,6 +475,9 @@ namespace xanim_package_editor
         bool                                            m_bFollow = true;       // the camera's target moves with the character (a walk stays in view)
         bool                                            m_bFollowHas = false; xmath::fvec3 m_FollowLast;
         xrsc::geom_skin                                 m_SkinRef;              // (our reference to the PreviewSkin: released on close or when it changes)
+        std::vector<xrsc::skeleton>                     m_PoseSkelTries;        // (their skeletons, the same)
+        std::vector<xrsc::geom_skin>                    m_PoseSkinTries;        // (skins asked for while looking for the ragdoll, still loading: kept until it is found)
+        int                                             m_PoseRagdollWait = 0;  // pictures the posing tool has waited for a ragdoll or a skin to load (it builds its body again meanwhile)
         xrsc::ragdoll                                   m_PoseRagdollRef;       // (the ragdoll fitted to the PreviewSkin, whose shapes are the posing tool's solid body: released on close)
         xrsc::skeleton                                  m_SkinSkelRef;          // (the skin's own skeleton: its bones follow ours by name)
         std::vector<xmath::fmat4>                       m_SkinWorlds;
@@ -591,7 +594,7 @@ namespace xanim_package_editor
             xresource::g_Mgr.ReleaseRef(m_K.m_SkeletonRef);
             xresource::g_Mgr.ReleaseRef(m_SkinRef);
             xresource::g_Mgr.ReleaseRef(m_SkinSkelRef);
-            xresource::g_Mgr.ReleaseRef(m_PoseRagdollRef);
+            xresource::g_Mgr.ReleaseRef(m_PoseRagdollRef); for (auto& R : m_PoseSkinTries) xresource::g_Mgr.ReleaseRef(R); m_PoseSkinTries.clear(); for (auto& R : m_PoseSkelTries) xresource::g_Mgr.ReleaseRef(R); m_PoseSkelTries.clear();
             m_SkinUnder.Release();
             m_Viewport.Release();
         }
@@ -4505,9 +4508,9 @@ namespace xanim_package_editor
         // The compiled ragdoll fitted to the PreviewSkin (the project's Ragdoll descriptors name their skin), else none
         // The compiled ragdoll fitted to the character (the project's Ragdoll descriptors name their skin: the PreviewSkin's, else one whose skin is
         // bound to this package's skeleton; two of them: the first by name, the same one every time), else none
-        const xragdoll::ragdoll* RagdollForPose(const auto* pDesc) noexcept
+        const xragdoll::ragdoll* RagdollForPose(const auto* pDesc, bool& bPending) noexcept
         {
-            if (!pDesc) return nullptr;
+            bPending = false; if (!pDesc) return nullptr;
             if (m_PoseRagdollRef.empty())
             {
                 const std::uint64_t Preview = pDesc->m_PreviewSkin.m_Instance.m_Value, Bones = m_SkeletonRef.m_Instance.m_Value;
@@ -4528,10 +4531,20 @@ namespace xanim_package_editor
                 if (!Skin && Bones) for (const auto& [P, S] : All)
                 {
                     xrsc::geom_skin R; R.m_Instance.m_Value = S; bool bOurs = false;
-                    if (auto* pG = xresource::g_Mgr.getResource(R)) bOurs = pG->getSkeletonRef().m_Instance.m_Value == Bones;
-                    xresource::g_Mgr.ReleaseRef(R); if (bOurs) { Skin = S; break; }
+                    if (auto* pG = xresource::g_Mgr.getResource(R))
+                    {   // (its skeleton is ours, or one with our bones by name in our order: a skin that imported its own copy of the skeleton - Lily's)
+                        auto Sk = pG->getSkeletonRef(); bOurs = Sk.m_Instance.m_Value == Bones; xresource::g_Mgr.ReleaseRef(R);
+                        if (!bOurs && !Sk.empty())
+                        {
+                            const auto& Man = pDesc->m_ResolvedSkeletonBones.m_Bones; xrsc::skeleton K; K.m_Instance = Sk.m_Instance;
+                            if (auto* pK = xresource::g_Mgr.getResource(K)) { const auto N = pK->getBoneNames(); bOurs = N.size() == Man.size() && !Man.empty(); for (std::size_t b = 0; bOurs && b < N.size(); ++b) bOurs = N[b].m_NameHash == Man[b].m_NameHash; xresource::g_Mgr.ReleaseRef(K); }
+                            else { bPending = true; if (std::none_of(m_PoseSkelTries.begin(), m_PoseSkelTries.end(), [&](const auto& T) { return T.m_Instance.m_Value == K.m_Instance.m_Value; })) m_PoseSkelTries.push_back(K); else xresource::g_Mgr.ReleaseRef(K); }
+                        }
+                    }
+                    else { bPending = true; if (std::none_of(m_PoseSkinTries.begin(), m_PoseSkinTries.end(), [&](const auto& T) { return T.m_Instance.m_Value == S; })) m_PoseSkinTries.push_back(R); else xresource::g_Mgr.ReleaseRef(R); }      // (not loaded yet: asked again next picture. Lily's skin was not, and she posed with a person's capsules)
+                    if (bOurs) { Skin = S; break; }
                 }
-                if (!Skin) return nullptr;
+                if (!Skin) { if (m_PoseRagdollWait % 60 == 0) { std::printf("[Pose] no ragdoll for this character yet (%d of the project's, %s)\n", int(All.size()), bPending ? "skins still loading" : "none fitted to its skin"); std::fflush(stdout); } return nullptr; }
                 for (const auto& [P, S] : All) if (S == Skin)
                 {
                     std::uint64_t Id = 0; const auto N = P.stem().string(); (void)std::from_chars(N.data(), N.data() + N.size(), Id, 16);
@@ -4539,7 +4552,10 @@ namespace xanim_package_editor
                 }
                 if (m_PoseRagdollRef.empty()) return nullptr;
             }
-            return xresource::g_Mgr.getResource(m_PoseRagdollRef);
+            for (auto& R : m_PoseSkinTries) xresource::g_Mgr.ReleaseRef(R); m_PoseSkinTries.clear(); for (auto& R : m_PoseSkelTries) xresource::g_Mgr.ReleaseRef(R); m_PoseSkelTries.clear();
+            const auto* p = xresource::g_Mgr.getResource(m_PoseRagdollRef); bPending = !p;
+            if (m_PoseRagdollWait % 60 == 0) { std::printf("[Pose] the character's ragdoll: %016llX, %s\n", (unsigned long long)m_PoseRagdollRef.m_Instance.m_Value, p ? "loaded" : "still loading"); std::fflush(stdout); }
+            return p;
         }
 
         bool PoseRig(std::string& Err) noexcept
@@ -4552,7 +4568,7 @@ namespace xanim_package_editor
             auto* pSk = m_SkeletonRef.empty() ? nullptr : xresource::g_Mgr.getResource(m_SkeletonRef);
             const std::size_t Key = std::size_t(nB) * 1000003u + std::size_t(pSk ? pSk->m_nJoints : 0) + std::hash<std::string>{}(Man[0].m_Name);
             if (m_PT.m_RigKey == Key && m_PT.m_Rig.count() == nB) return true;
-            pose_rig R;
+            pose_rig R; bool bRagPending = false;
             R.m_Par.resize(nB); R.m_Names.resize(nB); R.m_Rest.resize(nB);
             for (int b = 0; b < nB; ++b)
             {
@@ -4602,7 +4618,7 @@ namespace xanim_package_editor
                 const auto ToLocal = [&](int b, const xmath::fvec3& P) { const auto A = Rw[b].ConjugateCopy() * (P - Pw[b]); return xmath::fvec3(A.m_X / std::max(1e-9f, Sc[b].m_X), A.m_Y / std::max(1e-9f, Sc[b].m_Y), A.m_Z / std::max(1e-9f, Sc[b].m_Z)); };
                 // the character's own ragdoll first (the one the project fitted to the PreviewSkin, compiled): its shapes are the body as it is,
                 // a thin arm thin and a wide hip wide (XLION_POSE_RAGDOLL=0: the person's capsules below, as before)
-                if (const auto Ri = RagdollForPose(pDesc); Ri && Ri->m_nBones == std::uint32_t(nB) && !(xanimation::Env("XLION_POSE_RAGDOLL") && xanimation::Env("XLION_POSE_RAGDOLL")[0] == '0'))
+                if (const auto Ri = RagdollForPose(pDesc, bRagPending); Ri && Ri->m_nBones == std::uint32_t(nB) && !(xanimation::Env("XLION_POSE_RAGDOLL") && xanimation::Env("XLION_POSE_RAGDOLL")[0] == '0'))
                 {
                     std::vector<xanimation::rigid> Rr(static_cast<std::size_t>(nB)); std::vector<float> Rs(static_cast<std::size_t>(nB));
                     xanimation::RigidBoneWorlds(xanimation::skeleton_view{ R.m_Par }, R.m_Rest, xanimation::rigid{}, 1.0f, Rr, Rs);
@@ -4648,6 +4664,7 @@ namespace xanim_package_editor
                 if (R.m_Parts.empty()) { R.m_Parts = xanimation::PartsFromBones(R.m_Par, Views, R.m_Rest); R.m_bBoneParts = !R.m_Parts.empty(); }
             }
             m_PT.m_Rig = std::move(R); m_PT.m_RigKey = Key;
+            if (bRagPending && ++m_PoseRagdollWait < 600) m_PT.m_RigKey = 0;      // (its ragdoll or a skin still loading: made again next picture, for ten seconds at most)
             return true;
         }
 
