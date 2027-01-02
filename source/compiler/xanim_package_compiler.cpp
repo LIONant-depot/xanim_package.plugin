@@ -597,6 +597,7 @@ namespace xanim_package_compiler
                             for (int f = 0; f < OutFrames; ++f) { const auto H = HipsAt(f); Travel[f] = xmath::fvec3(H.m_X - H0.m_X, 0, H.m_Z - H0.m_Z); Far = std::max(Far, Travel[f].Length()); }
                             // XYZ (2026-12-22, traversal): the rise too - a climb ends on top of what it climbed. The ground under the feet, not the hips' bob:
                             // the lowest foot at the clip's ends says how far it rose; it rises between the feet's leaving the one and reaching the other
+                            bool bRose = false;      // (the ground rose under it: a climb; its rise is its root motion even when it does not travel - the ladder's loop, 2027-01-02)
                             if (RootMotion == xanim_package::root_motion_mode::XYZ)
                             {
                                 std::vector<std::vector<int>> Feet;
@@ -620,12 +621,16 @@ namespace xanim_package_compiler
                                 if (!Feet.empty() && OutFrames > 6)
                                 {
                                     std::vector<float> Lo(static_cast<std::size_t>(OutFrames)); for (int f = 0; f < OutFrames; ++f) Lo[f] = LowAt(f);
-                                    const float G0 = *std::min_element(Lo.begin(), Lo.begin() + 6), G1 = *std::min_element(Lo.end() - 6, Lo.end()), Rise = G1 - G0, Tol = 0.08f * std::fabs(H0.m_Y);
+                                    const float G0 = *std::min_element(Lo.begin(), Lo.begin() + 6), G1 = *std::min_element(Lo.end() - 6, Lo.end()), Tol = 0.08f * std::fabs(H0.m_Y);
+                                    // (a climb on the spot - the ladder's loop - rises as far as its hips do: its lowest foot at the ends is a foot on another
+                                    // rung, 56 cm for the hips' 60, and the 4 cm left in the pose dropped the climber a little every cycle - hands.rung_miss)
+                                    const float Rise = Far <= 0.05f && std::fabs(G1 - G0) > 0.3f * std::fabs(H0.m_Y) ? HipsAt(OutFrames - 1).m_Y - H0.m_Y : G1 - G0;
                                     if (std::fabs(Rise) > 0.3f * std::fabs(H0.m_Y))
                                     {
                                         int a = 0, b = OutFrames - 1; for (int f = 0; f < OutFrames; ++f) if (std::fabs(Lo[f] - G0) < Tol) a = f;
                                         for (int f = a; f < OutFrames; ++f) if (std::fabs(Lo[f] - G1) < Tol) { b = f; break; }
                                         for (int f = 0; f < OutFrames; ++f) { const float x = std::clamp(float(f - a) / float(std::max(1, b - a)), 0.0f, 1.0f); Travel[f].m_Y = Rise * x * x * (3 - 2 * x); }
+                                        bRose = true;
                                         LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': the ground rises {:.2f} units under it, between frames {} and {}: in the root motion", CompiledName, Rise, a, b));
                                     }
                                 }
@@ -634,10 +639,10 @@ namespace xanim_package_compiler
                             // offset while its travelling neighbours had theirs taken out: the hand-over between them moved the body 92 cm in a frame,
                             // SmokeTests rig's leap. Its offset goes too; its root motion stays none)
                             const auto R0i = AllKeyFrames[KeyFrameBase + iSkelRoot].m_Position;
-                            const bool bInPlaceOff = Far <= 0.05f && xmath::fvec3(H0.m_X - R0i.m_X, 0, H0.m_Z - R0i.m_Z).Length() > 0.1f;
+                            const bool bInPlaceOff = Far <= 0.05f && !bRose && xmath::fvec3(H0.m_X - R0i.m_X, 0, H0.m_Z - R0i.m_Z).Length() > 0.1f;
                             if (bInPlaceOff) for (auto& Tv : Travel) Tv = xmath::fvec3(0, 0, 0);
                             const bool bSpot = Raw.m_Spot.LengthSq() > 0;      // (made on the spot: the root goes as its feet say; the pose stays as it is, but for where the hips stand)
-                            if (Far > 0.05f || bInPlaceOff || bSpot)
+                            if (Far > 0.05f || bInPlaceOff || bSpot || bRose)
                             {
                                 // (moved back below the root: the root's child on the hips' chain. Moving the root itself left the root bone a
                                 // clip's travel away from the character - skin weighted to it stretched there: C70, the 'wrong-way shadow' wedge)
