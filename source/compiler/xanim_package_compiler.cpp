@@ -624,7 +624,7 @@ namespace xanim_package_compiler
                                     const float G0 = *std::min_element(Lo.begin(), Lo.begin() + 6), G1 = *std::min_element(Lo.end() - 6, Lo.end()), Tol = 0.08f * std::fabs(H0.m_Y);
                                     // (a climb on the spot - the ladder's loop - rises as far as its hips do: its lowest foot at the ends is a foot on another
                                     // rung, 56 cm for the hips' 60, and the 4 cm left in the pose dropped the climber a little every cycle - hands.rung_miss)
-                                    const float Rise = Far <= 0.05f && std::fabs(G1 - G0) > 0.3f * std::fabs(H0.m_Y) ? HipsAt(OutFrames - 1).m_Y - H0.m_Y : G1 - G0;
+                                    const float Rise = Far < std::fabs(G1 - G0) && std::fabs(G1 - G0) > 0.3f * std::fabs(H0.m_Y) ? HipsAt(OutFrames - 1).m_Y - H0.m_Y : G1 - G0;      // (2027-01-02: every climb that rises more than it goes forward - the ladder's way on and step off too: the step off rose by its feet 1.40 of its hips' 1.54 and left them 1.3 m under the body)
                                     if (std::fabs(Rise) > 0.3f * std::fabs(H0.m_Y))
                                     {
                                         int a = 0, b = OutFrames - 1; for (int f = 0; f < OutFrames; ++f) if (std::fabs(Lo[f] - G0) < Tol) a = f;
@@ -758,6 +758,13 @@ namespace xanim_package_compiler
                             , Worst > 20.0f ? " - more than a gait's sway: motion matching reads its facing poorly (a strafe or a turn generated without a path/heading constraint?)" : ""));
                         for (auto& y : Sm) y -= Zero;
                         Yaw.swap(Sm);
+                        // (a climb - it rises more than it goes forward - does not turn: a body leaning into a ladder read as a 22 deg turn, the way on turned
+                        // the climber off the ladder and the step off back, and their hands landed up to 15 cm off the loop's. Ladder, 2027-01-02)
+                        if (const auto& E = AllRootMotion[Base + static_cast<std::size_t>(OutFrames - 1)]; E.m_Y > 0.3f && std::sqrt(E.m_X * E.m_X + E.m_Z * E.m_Z) < E.m_Y)
+                        {
+                            LogMessage(xresource_pipeline::msg_type::INFO, std::format("Clip '{}': a climb (rises {:.2f}, goes {:.2f}): its heading's {:.1f} deg kept in the pose, no turn", CompiledName, E.m_Y, std::sqrt(E.m_X * E.m_X + E.m_Z * E.m_Z), Yaw.empty() ? 0.0f : Yaw.back() * 57.29578f));
+                            for (auto& y : Yaw) y = 0;
+                        }
                         for (float y : Yaw) Far = std::max(Far, std::abs(y));
                     }
                     // (a clip whose authored root starts turned away - a start that turns around, authored so that it ENDS facing forward - is turned as a
